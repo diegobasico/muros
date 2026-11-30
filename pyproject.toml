@@ -1,0 +1,21 @@
+[project]
+name = "muros"
+version = "0.1.0"
+description = "Optimización de muros de contención"
+readme = "README.md"
+authors = [{ name = "diego", email = "diego.ugaz13@gmail.com" }]
+requires-python = ">=3.13"
+dependencies = ["numpy>=2.5.5", "pywin32>=312", "scipy>=1.18.1"]
+
+[project.scripts]
+optimize = "muros.optimizer:cli"
+batch-optimize = "muros.batch:cli"
+mathcad = "muros.mathcad_run:cli"
+model = "muros.model:cli"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.setuptools.packages.find]
+where = ["src"]

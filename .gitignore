@@ -1,0 +1,59 @@
+# Resultados generados (CSV, MCDX, S2K, RVT, JSON, etc.)
+/output/
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+/build/
+/dist/
+/wheels/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Entorno local y credenciales
+.env
+.env.*
+!.env.example
+
+# Revit: copias numeradas y archivos auxiliares
+*.[0-9][0-9][0-9][0-9].rvt
+*.[0-9][0-9][0-9][0-9].rfa
+*_backup/
+*.slog
+*.rws
+*.rvt.lock
+/templates/revit/*_GEN.rvt
+/templates/revit/*_TEST.rvt
+/templates/revit/*_MASTER.rvt
+/templates/revit/Muros_Revision_*.json
+/templates/revit/resumen_Muros_Generados_*.json
+/templates/revit/Muros_Generados_*/
+/templates/revit/*_Fase*.json
+
+# SAP2000: archivos de análisis, respaldo y bloqueo
+*.$2k
+*.sdb.bak
+*.sbk
+*.s2k.bak
+*.sdb.lock
+
+# Office / Mathcad / temporales
+~$*
+~*.mcdx
+*.tmp
+*.bak
+*.log
+
+# Editor y sistema operativo
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini

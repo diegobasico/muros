@@ -1,0 +1,156 @@
+TABLE:  "PROGRAM CONTROL"
+   ProgramName=SAP2000 Version=26.3.0 CurrUnits="KN, m, C" SteelCode="AISC 360-16" ConcCode="ACI 318-19" AlumCode="AA 2015" ColdCode=AISI-16 ConcSCode="Eurocode 2-2004" RegenHinge=Yes
+
+TABLE:  "ACTIVE DEGREES OF FREEDOM"
+   UX=Yes UY=Yes UZ=Yes RX=Yes RY=Yes RZ=Yes
+
+TABLE:  "ANALYSIS OPTIONS"
+   Solver=Standard SolverProc=Auto Force32Bit=No StiffCase=None GeomMod=None HingeOpt="In Elements" NumAThreads=0 MaxFileSize=0 NumDThreads=0 NumRThreads=0 UseMMFiles="Program Determined" AllowDiff=No
+
+TABLE:  "AREA SECTION PROPERTIES"
+   Section=zapata Material=concreto MatAngle=0 AreaType=Shell Type=Shell-Thin DrillDOF=Yes Thickness=0.4 BendThick=0.4 Color=Cyan F11Mod=1 F22Mod=1 F12Mod=1 M11Mod=1 M22Mod=1 M12Mod=1 V13Mod=1 V23Mod=1 MMod=1 WMod=1
+   Section=pantalla Material=concreto MatAngle=0 AreaType=Shell Type=Shell-Thin DrillDOF=Yes Thickness=0.3 BendThick=0.3 Color=Cyan F11Mod=1 F22Mod=1 F12Mod=1 M11Mod=1 M22Mod=1 M12Mod=1 V13Mod=1 V23Mod=1 MMod=1 WMod=1
+   Section=dentellón Material=concreto MatAngle=0 AreaType=Shell Type=Shell-Thin DrillDOF=Yes Thickness=0.3 BendThick=0.3 Color=Blue F11Mod=1 F22Mod=1 F12Mod=1 M11Mod=1 M22Mod=1 M12Mod=1 V13Mod=1 V23Mod=1 MMod=1 WMod=1
+
+TABLE:  "CASE - STATIC 2 - NONLINEAR LOAD APPLICATION"
+   Case=E060 LoadApp="Full Load" MonitorDOF=U1 MonitorJt=11
+   Case=EST_0 LoadApp="Full Load" MonitorDOF=U1 MonitorJt=11
+   Case=Servicio LoadApp="Full Load" MonitorDOF=U1 MonitorJt=11
+   Case=SIS_0 LoadApp="Full Load" MonitorDOF=U1 MonitorJt=11
+   Case=SIS_Q LoadApp="Full Load" MonitorDOF=U1 MonitorJt=11
+
+TABLE:  "CASE - STATIC 4 - NONLINEAR PARAMETERS"
+   Case=E060 GeoNonLin=None ResultsSave="Final State" SolScheme="Iterative Events" MaxTotal=200 MaxNull=50 EvLumpTol=0.01 MaxEvPerStp=24 MaxIterCS=10 MaxIterNR=40 ItConvTol=0.0001 TFMaxIter=10 TFTol=0.01 TFAccelFact=1 _
+      TFNoStop=No
+   Case=EST_0 GeoNonLin=None ResultsSave="Final State" SolScheme="Iterative Events" MaxTotal=200 MaxNull=50 EvLumpTol=0.01 MaxEvPerStp=24 MaxIterCS=10 MaxIterNR=40 ItConvTol=0.0001 TFMaxIter=10 TFTol=0.01 TFAccelFact=1 _
+      TFNoStop=No
+   Case=Servicio GeoNonLin=None ResultsSave="Final State" SolScheme="Iterative Events" MaxTotal=200 MaxNull=50 EvLumpTol=0.01 MaxEvPerStp=24 MaxIterCS=10 MaxIterNR=40 ItConvTol=0.0001 TFMaxIter=10 TFTol=0.01 TFAccelFact=1 _
+      TFNoStop=No
+   Case=SIS_0 GeoNonLin=None ResultsSave="Final State" SolScheme="Iterative Events" MaxTotal=200 MaxNull=50 EvLumpTol=0.01 MaxEvPerStp=24 MaxIterCS=10 MaxIterNR=40 ItConvTol=0.0001 TFMaxIter=10 TFTol=0.01 TFAccelFact=1 _
+      TFNoStop=No
+   Case=SIS_Q GeoNonLin=None ResultsSave="Final State" SolScheme="Iterative Events" MaxTotal=200 MaxNull=50 EvLumpTol=0.01 MaxEvPerStp=24 MaxIterCS=10 MaxIterNR=40 ItConvTol=0.0001 TFMaxIter=10 TFTol=0.01 TFAccelFact=1 _
+      TFNoStop=No
+
+TABLE:  "COORDINATE SYSTEMS"
+   Name=GLOBAL Type=Cartesian X=0 Y=0 Z=0 AboutZ=0 AboutY=0 AboutX=0
+
+TABLE:  "GROUPS 1 - DEFINITIONS"
+   GroupName=All Selection=Yes SectionCut=Yes Steel=Yes Concrete=Yes Aluminum=Yes ColdFormed=Yes Stage=Yes Bridge=Yes AutoSeismic=No AutoWind=No SelDesSteel=No SelDesAlum=No SelDesCold=No MassWeight=Yes Color=Red
+
+TABLE:  "LINK PROPERTY DEFINITIONS 01 - GENERAL"
+   Link=link LinkType=Linear Mass=0 Weight=0 RotInert1=0 RotInert2=0 RotInert3=0 DefLength=1 DefArea=0.9999999999999999 PDM2I=0 PDM2J=0 PDM3I=0 PDM3J=0 StiffDFact=1 Color=Green
+
+TABLE:  "LINK PROPERTY DEFINITIONS 02 - LINEAR"
+   Link=link DOF=U1 Fixed=Yes
+   Link=link DOF=U2 Fixed=Yes
+   Link=link DOF=U3 Fixed=Yes
+   Link=link DOF=R1 Fixed=Yes
+   Link=link DOF=R2 Fixed=Yes
+   Link=link DOF=R3 Fixed=Yes
+
+TABLE:  "LOAD CASE DEFINITIONS"
+   Case=AguaF Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=AguaR Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Iprop Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Irell Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Itraf Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=PE Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Pact Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Pprop Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Dead DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Qact Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Relleno Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=SCarga Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=Subpresion Type=LinStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Other AutoType=None RunCase=Yes
+   Case=E060 Type=NonStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Non-Composite AutoType=None RunCase=Yes
+   Case=EST_0 Type=NonStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Non-Composite AutoType=None RunCase=Yes
+   Case=Servicio Type=NonStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Non-Composite AutoType=None RunCase=Yes
+   Case=SIS_0 Type=NonStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Non-Composite AutoType=None RunCase=Yes
+   Case=SIS_Q Type=NonStatic InitialCond=Zero DesTypeOpt="Prog Det" DesignType=Other DesActOpt="Prog Det" DesignAct=Non-Composite AutoType=None RunCase=Yes
+
+TABLE:  "MASS SOURCE"
+   MassSource=MSSSRC1 Elements=Yes Masses=Yes Loads=No IsDefault=Yes
+
+TABLE:  "MATERIAL PROPERTIES 01 - GENERAL"
+   Material=A416Gr270 Type=Tendon Grade="Grade 270" SymType=Uniaxial TempDepend=No Color=Magenta
+   Material=A992Fy50 Type=Steel Grade="Grade 50" SymType=Isotropic TempDepend=No Color=Yellow
+   Material=concreto Type=Concrete Grade="f'c 210" SymType=Isotropic TempDepend=No Color=Blue
+   Material=rebar Type=Rebar Grade="Grade 60" SymType=Uniaxial TempDepend=No Color=Blue
+
+TABLE:  "MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES"
+   Material=A416Gr270 UnitWeight=76.97286394226484 UnitMass=7.849047379959924 E1=196500599.85119972 A1=1.1699999442100551E-05
+   Material=A992Fy50 UnitWeight=76.97286394226484 UnitMass=7.849047379959924 E1=199947978.7959576 G12=76903068.767676 U12=0.3 A1=1.1699999442100551E-05
+   Material=concreto UnitWeight=24 UnitMass=2.44731891114703 E1=24778594.3014099 G12=10324414.2922541 U12=0.2 A1=9.899999527931235E-06
+   Material=rebar UnitWeight=76.97286394226484 UnitMass=7.849047379959924 E1=199947978.7959576 A1=1.1699999442100551E-05
+
+TABLE:  "MATERIAL PROPERTIES 03A - STEEL DATA"
+   Material=A992Fy50 Fy=344737.894475789 Fu=448159.2628185256 EffFy=379211.6839233679 EffFu=492975.18910037825 SSCurveOpt=Simple SSHysType=Kinematic SHard=0.015 SMax=0.11 SRup=0.17 FinalSlope=-0.1 CoupModType="Von Mises"
+
+TABLE:  "MATERIAL PROPERTIES 03B - CONCRETE DATA"
+   Material=concreto Fc=27458.62 eFc=27458.62 LtWtConc=No SSCurveOpt=Mander SSHysType=Takeda SFc=0.00221914 SCap=0.005 FinalSlope=-0.1 FAngle=0 DAngle=0 CoupModType="Modified Darwin-Pecknold"
+
+TABLE:  "MATERIAL PROPERTIES 03E - REBAR DATA"
+   Material=rebar Fy=411879.3 Fu=617818.95 EffFy=453067.23 EffFu=679600.845 SSCurveOpt=Simple SSHysType=Kinematic SHard=0.01 SCap=0.09 FinalSlope=-0.1 UseCTDef=No CoupModType="Von Mises"
+
+TABLE:  "MATERIAL PROPERTIES 03F - TENDON DATA"
+   Material=A416Gr270 Fy=1689905.1587203173 Fu=1861584.6301692605 SSCurveOpt="270 ksi" SSHysType=Kinematic FinalSlope=-0.1 CoupModType="Von Mises"
+
+TABLE:  "MATERIAL PROPERTIES 03J - COUPLED NONLINEAR VON MISES DATA"
+   Material=A416Gr270 YieldStress=1689905.1587203173 LinIsoHard=No LinKinHard=No NLIsoSaHard=No
+   Material=A992Fy50 YieldStress=379211.6839233679 LinIsoHard=No LinKinHard=No NLIsoSaHard=No
+   Material=rebar YieldStress=453067.23 LinIsoHard=No LinKinHard=No NLIsoSaHard=No
+
+TABLE:  "MATERIAL PROPERTIES 06 - DAMPING PARAMETERS"
+   Material=A416Gr270 ModalRatio=0 VisMass=0 VisStiff=0 HysMass=0 HysStiff=0
+   Material=A992Fy50 ModalRatio=0 VisMass=0 VisStiff=0 HysMass=0 HysStiff=0
+   Material=concreto ModalRatio=0 VisMass=0 VisStiff=0 HysMass=0 HysStiff=0
+   Material=rebar ModalRatio=0 VisMass=0 VisStiff=0 HysMass=0 HysStiff=0
+
+TABLE:  "MATERIAL PROPERTIES 09 - ACCEPTANCE CRITERIA"
+   Material=A416Gr270 IOTens=0.015 LSTens=0.023 CPTens=0.03 IOComp=-0.015 LSComp=-0.023 CPComp=-0.03
+   Material=A992Fy50 IOTens=0.01 LSTens=0.02 CPTens=0.05 IOComp=-0.005 LSComp=-0.01 CPComp=-0.02
+   Material=concreto IOTens=0.01 LSTens=0.02 CPTens=0.05 IOComp=-0.003 LSComp=-0.006 CPComp=-0.015 IgnoreTens=Yes
+   Material=rebar IOTens=0.01 LSTens=0.02 CPTens=0.05 IOComp=-0.005 LSComp=-0.01 CPComp=-0.02
+
+TABLE:  "PREFERENCES - CONCRETE SHELL DESIGN - EUROCODE 2-2004"
+   Country="CEN Default" GammaS=1.15 GammaC=1.5 AlphaCC=1 AlphaCT=1 CrackCond="Program Determined" ShrDesMet="Method 1" CotTheta=1 AddTenForce=Yes
+
+TABLE:  "REBAR SIZES"
+   RebarID=#2 Area=3.2258E-05 Diameter=0.006350000000000001
+   RebarID=#3 Area=7.096759961545466E-05 Diameter=0.009525
+   RebarID=#4 Area=0.00012903200192272663 Diameter=0.012700000000000001
+   RebarID=#5 Area=0.0001999996015381813 Diameter=0.015875
+   RebarID=#6 Area=0.00028387039846181864 Diameter=0.01905
+   RebarID=#7 Area=0.00038709601538181303 Diameter=0.022225
+   RebarID=#8 Area=0.0005096764138436317 Diameter=0.025400000000000002
+   RebarID=#9 Area=0.00064516 Diameter=0.02865120053291321
+   RebarID=#10 Area=0.0008193531876945496 Diameter=0.03225799951553345
+   RebarID=#11 Area=0.0010064495630836485 Diameter=0.035813999152183536
+   RebarID=#14 Area=0.0014516099999999999 Diameter=0.043002198958396916
+   RebarID=#18 Area=0.00258064 Diameter=0.05732779922485352
+   RebarID=10M Area=0.00010000000265538693 Diameter=0.011300000667572021
+   RebarID=15M Area=0.00020000000531077386 Diameter=0.015999999940395356
+   RebarID=20M Area=0.00030000001757979393 Diameter=0.01949999978542328
+   RebarID=25M Area=0.0005000000228905677 Diameter=0.025200001609325413
+   RebarID=30M Area=0.0007000000089740753 Diameter=0.029900000882148742
+   RebarID=35M Area=0.0010000000457811354 Diameter=0.03570000114440918
+   RebarID=45M Area=0.0015000001071262356 Diameter=0.04370000035762787
+   RebarID=55M Area=0.0025000000759983062 Diameter=0.05640000338554382
+   RebarID=6d Area=2.8300000414997338E-05 Diameter=0.006000000166893006
+   RebarID=8d Area=5.029999955713748E-05 Diameter=0.007999999970197678
+   RebarID=10d Area=7.850000136345625E-05 Diameter=0.009999999773502351
+   RebarID=12d Area=0.00011300000924944876 Diameter=0.012000000333786011
+   RebarID=14d Area=0.00015400001081883905 Diameter=0.014000000894069671
+   RebarID=16d Area=0.00020100001543164252 Diameter=0.015999999940395356
+   RebarID=20d Area=0.000314000005453825 Diameter=0.019999999547004703
+   RebarID=25d Area=0.0004910000087118148 Diameter=0.025000000190734863
+   RebarID=26d Area=0.0005310000290012359 Diameter=0.025999999713897704
+   RebarID=28d Area=0.0006160000432753562 Diameter=0.028000001788139342
+   RebarID=N12 Area=0.00011300000924944876 Diameter=0.012000000333786011
+   RebarID=N16 Area=0.00020100001543164252 Diameter=0.015999999940395356
+   RebarID=N20 Area=0.000314000005453825 Diameter=0.019999999547004703
+   RebarID=N24 Area=0.00045200003699779505 Diameter=0.024000000667572022
+   RebarID=N28 Area=0.0006160000432753562 Diameter=0.028000001788139342
+   RebarID=N32 Area=0.0008040000617265701 Diameter=0.03199999988079071
+   RebarID=N36 Area=0.0010200000174713133 Diameter=0.036000001001358035
+
+END TABLE DATA
