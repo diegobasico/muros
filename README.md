@@ -45,8 +45,8 @@ muros/
     ├── mathcad/
     ├── s2k/
     └── revit/
-        ├── json/
-        └── Muros_Generados_.../
+        ├── Muros_Pruebas_.../     # JSON de pruebas y resumen
+        └── Muros_Generados_.../   # RVT, JSON individuales y resumen
 ```
 
 ## Comandos y flujo de trabajo
@@ -105,13 +105,14 @@ Requiere el maestro `templates/revit/plantilla.rvt` guardado, sin bastones, con 
 
 | Entrada del nodo | Operación |
 |---|---|
-| `"M05-A\|test";` | Prueba individual y reversión de los cambios. |
-| `"BATCH\|test";` | Prueba todas las hojas de muro, con reversión. |
-| `"M05-A\|batch";` | Genera y guarda un RVT independiente. |
-| `"BATCH\|apply";` | Genera y guarda el lote en una carpeta nueva de resultados. |
-| `"M05-A\|apply";` | Aplica cambios a una copia `_GEN.rvt` abierta, para guardar manualmente. |
+| `"M05-A\|test";` | Prueba un muro, revierte los cambios y guarda sus informes JSON. |
+| `"M05-A\|apply";` | Genera y guarda un RVT independiente y sus informes JSON. |
+| `"BATCH\|test";` | Prueba todos los muros de Excel, con reversión después de cada muro. |
+| `"BATCH\|apply";` | Genera y guarda todos los RVT independientes y sus informes. |
 
-Sustituir M05-A por el nombre del muro correspondiente. Las barras verticales de separación (`|`) forman parte de la entrada del nodo. No existe actualmente el comando `uv run revit`: el motor se ejecuta dentro de Revit mediante Dynamo. El código Python de `generador.dyn` debe mantenerse sincronizado con `generador.py`; `datos.py` se carga durante la ejecución.
+La sintaxis es `MURO|test`, `MURO|apply`, `BATCH|test` o `BATCH|apply`. El primer término selecciona un muro o todos los muros (`BATCH`); el segundo determina si se prueba o se guarda. Sustituir M05-A por el nombre de la hoja correspondiente. Los antiguos modos `MURO|batch`, `height` y `delete` ya no se admiten. Tanto para `test` como para `apply`, abrir el maestro guardado; `apply` crea y abre copias temporales internamente, guarda los resultados independientes y conserva el maestro. No abrir ni crear copias `_GEN` manualmente. Se admite un maestro alternativo `_TEST` o `_MASTER` dentro del proyecto.
+
+No existe actualmente el comando `uv run revit`: el motor se ejecuta dentro de Revit mediante Dynamo. El código Python de `generador.dyn` debe mantenerse sincronizado con `generador.py`; `datos.py` se carga durante la ejecución.
 
 #### Armaduras y bastones
 
@@ -135,13 +136,13 @@ Se crean conjuntos nativos de Revit (`Rebar.CreateFromCurves`) intercalados en l
 
 En la vista de acero superior de zapata, el View Range queda referido al nivel Zapata: Top = `t + 0.10 m`, Cut Plane = `t - 0.05 m`, Bottom y View Depth = `t - 0.10 m`.
 
-Los recortes rectangulares de elevaciones de pantalla y plantas de zapata se ajustan con un margen perimetral de 20 cm. En el corte transversal se considera 20 cm a cada lado de la zapata, 20 cm sobre la coronación y 70 cm bajo el fondo del dentellón o, si no existe, bajo el fondo de la zapata. Con `z = 0` en el fondo de zapata, los límites verticales son `t + Hp + 0.20` y `-dk - 0.70`.
+Los recortes rectangulares de elevaciones (incluido el dentellón si existe) y plantas de zapata se ajustan con un margen de 15 cm (`CROP_MARGIN_M = 0.15` en `generador.py`). En el corte transversal se considera el mismo margen lateral y sobre la coronación, y 70 cm bajo el fondo del dentellón o, si no existe, bajo el fondo de la zapata (`TRANSVERSE_BOTTOM_MARGIN_M = 0.70`). Con `z = 0` en el fondo de zapata, los límites verticales transversales son `t + Hp + 0.15` y `-dk - 0.70`.
 
-No se modifican explícitamente la isometría, profundidad de corte, Annotation Crop, escalas ni posiciones de viewports. Los recortes incompatibles o bloqueados se registran para revisión manual.
+Se conserva el centro original de los viewports y se ajustan los títulos para alinearlos al borde izquierdo y separarlos 3 mm en papel (`TITLE_GAP_M = 0.003`). Se registran superposiciones, sin redistribuir automáticamente la lámina. No se modifican explícitamente la isometría, profundidad de corte, Annotation Crop ni escalas. Los recortes incompatibles o bloqueados se registran para revisión manual.
 
 #### Validación y estados de ejecución
 
-Probar primero un muro con bastones y luego el lote completo. Los informes individuales y resúmenes de lote se guardan en `output/revit/json/`; la carpeta se crea automáticamente.
+Probar primero un muro con bastones y luego el lote completo. Cada ejecución crea una carpeta nueva bajo `output/revit/`. En `apply`, los informes individuales y el resumen se guardan junto a los RVT en `Muros_Generados_.../`. En `test`, se guardan en `Muros_Pruebas_.../`, sin RVT. Los errores previos a una ejecución pueden registrarse en `Muros_Error_.../` si se localiza el proyecto. No se utiliza la antigua carpeta `output/revit/json/`; sus informes históricos pueden archivarse o eliminarse manualmente.
 
 | Estado | Interpretación |
 |---|---|
@@ -151,7 +152,7 @@ Probar primero un muro con bastones y luego el lote completo. Los informes indiv
 | `REVIEW_APPLY` / `REVIEW_BATCH` | Modelo generado para revisión, con observaciones pendientes. |
 | `ERROR` / `INCOMPLETE_BATCH` | Error de ejecución o lote incompleto. |
 
-Revisar `review_reasons`, `constraint_issues`, `constraint_diagnostics`, `centerline_issues`, `footing_cover_issues`, `unexpected_lost_dimension_ids`, `new_warnings`, `bastones_created`, `bastones_interferences`, `view_adjustments` y `view_adjustment_issues` cuando estén disponibles. Se registran las restricciones por etapas (geometría, acero, regeneración y commit), y se comprueba el recubrimiento de las capas principales de zapata. Los modos de prueba revierten sus cambios; los ID de los bastones creados durante la prueba son transitorios.
+Revisar `review_reasons`, `constraint_issues`, `constraint_diagnostics`, `centerline_issues`, `footing_cover_issues`, `unexpected_lost_dimension_ids`, `new_warnings`, `bastones_created`, `bastones_interferences`, `view_adjustments`, `view_adjustment_issues`, `viewports_before`, `viewports_after` y `viewport_overlaps` cuando estén disponibles. Se registran las restricciones por etapas (geometría, acero, regeneración y commit), y se comprueba el recubrimiento de las capas principales de zapata. Los modos de prueba revierten sus cambios; los ID de los bastones creados durante la prueba son transitorios.
 
 Las incidencias técnicas de restricciones, geometría, recubrimiento o advertencias nuevas bloquean la consolidación. Los solapes estimados de bastones, anclajes referenciales, ajustes de vistas fallidos y pérdidas previstas de anotaciones dependientes del dentellón pueden quedar como observaciones de revisión. Un estado de ejecución satisfactorio no certifica el diseño ni sustituye la revisión de los planos.
 
@@ -163,8 +164,9 @@ Las incidencias técnicas de restricciones, geometría, recubrimiento o adverten
 | `output/optimizer/resumen_DE.csv` | Secciones seleccionadas y factores de seguridad. |
 | `output/mathcad/` | Hojas MCDX generadas y recalculadas. |
 | `output/s2k/` | Modelos SAP2000. |
-| `output/revit/json/` | Informes y resúmenes de generación. |
-| `output/revit/Muros_Generados_.../` | Modelos RVT independientes. |
+| `output/revit/Muros_Pruebas_.../` | Informes JSON de pruebas y resumen, sin modelos. |
+| `output/revit/Muros_Generados_.../` | Modelos RVT independientes, informes JSON y resumen. |
+| `output/revit/Muros_Error_.../` | Diagnóstico de errores previos a una ejecución, cuando es posible. |
 
 Si se migra desde una revisión anterior a 05.6, mover manualmente los CSV antiguos de `output/` a `output/optimizer/`. No es necesario repetir la optimización únicamente por el cambio de ruta.
 
@@ -172,4 +174,4 @@ Git conserva el código, la documentación, el lockfile y las plantillas de entr
 
 ## Alcance de esta versión
 
-Versión inicial del paquete: **0.1.0**. Generador Revit: revisión **05.6**. Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
+Versión inicial del paquete: **0.1.0**. Generador Revit: revisión **05.8**. Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.

@@ -1,4 +1,4 @@
-# Resultados generados (CSV, MCDX, S2K, RVT, JSON, etc.)
+# Resultados generados (incluidos RVT y JSON juntos por ejecución)
 /output/
 
 # Python / uv
@@ -32,9 +32,12 @@ htmlcov/
 /templates/revit/*_GEN.rvt
 /templates/revit/*_TEST.rvt
 /templates/revit/*_MASTER.rvt
+# Informes históricos de revisiones anteriores, fuera de output/
 /templates/revit/Muros_Revision_*.json
 /templates/revit/resumen_Muros_Generados_*.json
 /templates/revit/Muros_Generados_*/
+/templates/revit/Muros_Pruebas_*/
+/templates/revit/Muros_Error_*/
 /templates/revit/*_Fase*.json
 
 # SAP2000: archivos de análisis, respaldo y bloqueo

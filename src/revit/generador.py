@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Fase 05.6: diagnóstico de restricciones y bastones nativos.
+# Fase 05.8: diagnóstico de restricciones y bastones nativos.
 import clr
 import json
 import os
@@ -170,6 +170,7 @@ def snapshot(allow_missing_key=False):
 
 TARGETS = {}
 PROJECT_ROOT = None
+RUN_FOLDER = None
 
 
 def load_targets():
@@ -438,18 +439,23 @@ VIEW_SCREEN = (1691355, 1693690)
 VIEW_FOOTING = (1691683, 1692486)
 VIEW_TRANSVERSE = 1691364
 VIEW_FOOTING_TOP = 1692486
+CROP_MARGIN_M = 0.15  # Margen de modelo en elevaciones, plantas y laterales/superior del corte.
+TRANSVERSE_BOTTOM_MARGIN_M = 0.70
 
 
 def documentation_targets(exp):
     """Envolventes en coordenadas globales (m); márgenes en el plano de vista."""
     screen, slab = exp['pantalla'], exp['zapata']
-    out = {i: (screen['min_m'], screen['max_m']) for i in VIEW_SCREEN}
+    # Las elevaciones incluyen el concreto y acero visibles hasta el fondo del dentellón.
+    screen_lo = list(screen['min_m'])
+    screen_lo[2] = min(screen_lo[2], exp.get('dentellon', slab)['min_m'][2])
+    out = {i: (screen_lo, screen['max_m']) for i in VIEW_SCREEN}
     out.update({i: (slab['min_m'], slab['max_m']) for i in VIEW_FOOTING})
     lo = list(slab['min_m']); hi = list(slab['max_m'])
     lo[2] = min(lo[2], exp.get('dentellon', slab)['min_m'][2])
     hi[2] = screen['max_m'][2]
-    # El margen inferior transversal es 0.70 m en vez de 0.20 m.
-    lo[2] -= 0.50
+    # Compensar el margen general para mantener 0.70 m bajo el concreto.
+    lo[2] -= TRANSVERSE_BOTTOM_MARGIN_M - CROP_MARGIN_M
     out[VIEW_TRANSVERSE] = (lo, hi)
     return out
 
@@ -467,8 +473,8 @@ def crop_expected(view, lo, hi):
     pts = [inv.OfPoint(DB.XYZ(ft(x),ft(y),ft(z)))
            for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])]
     # X,Y locales son los ejes de la lámina. No variar profundidad ni far clip.
-    return ([min(p.X for p in pts)-ft(0.20), min(p.Y for p in pts)-ft(0.20), b.Min.Z],
-            [max(p.X for p in pts)+ft(0.20), max(p.Y for p in pts)+ft(0.20), b.Max.Z])
+    return ([min(p.X for p in pts)-ft(CROP_MARGIN_M), min(p.Y for p in pts)-ft(CROP_MARGIN_M), b.Min.Z],
+            [max(p.X for p in pts)+ft(CROP_MARGIN_M), max(p.Y for p in pts)+ft(CROP_MARGIN_M), b.Max.Z])
 
 
 def set_documentation_crop(view, lo, hi, record):
@@ -476,6 +482,7 @@ def set_documentation_crop(view, lo, hi, record):
     require(not mgr.ShapeSet and mgr.NumberOfSplitRegions <= 1,
             'Crop no rectangular o dividido: conservar y revisar manualmente')
     record['before'] = crop_bounds(view)
+    record['target_world_m'] = {'min_m':list(lo),'max_m':list(hi)}
     a,b = crop_expected(view,lo,hi)
     record['expected'] = {'min_m':[scaled(v) for v in a], 'max_m':[scaled(v) for v in b], 'active':True}
     box = view.CropBox
@@ -518,11 +525,138 @@ def set_footing_view_range(view,t,record):
     verify_documentation_record(view,record)
 
 
+# Distancias en la lámina (metros de papel, no metros del modelo).
+TITLE_GAP_M = 0.003
+SHEET_TOL_M = 0.001
+
+
+def placed_viewports():
+    return {int(v.ViewId.Value):v for v in
+            (doc.GetElement(i) for i in get(SHEET).GetAllViewports()) if v is not None}
+
+
+def outline_m(o):
+    return {'min_m':xyz(o.MinimumPoint),'max_m':xyz(o.MaximumPoint)}
+
+
+def viewport_snapshot(vp):
+    result = {'viewport_id':eid(vp),'view_id':int(vp.ViewId.Value),
+              'center_m':xyz(vp.GetBoxCenter()),'box':outline_m(vp.GetBoxOutline()),
+              'rotation':str(vp.Rotation)}
+    try:
+        o = outline_m(vp.GetLabelOutline())
+        if all(o['max_m'][i]>=o['min_m'][i] for i in (0,1)) and any(
+                o['max_m'][i]-o['min_m'][i]>1e-6 for i in (0,1)):
+            result['label'] = o
+            result['label_offset_m'] = xyz(vp.LabelOffset)
+            result['label_line_length_m'] = scaled(vp.LabelLineLength)
+    except Exception as ex:
+        result['label_read_error'] = str(ex)
+    return result
+
+
+def viewport_baseline():
+    # La documentación es opcional: un problema de lectura no impide el modelo.
+    result = {}
+    for i,vp in placed_viewports().items():
+        try: result[str(i)] = viewport_snapshot(vp)
+        except Exception as ex: result[str(i)] = {'error':str(ex)}
+    return result
+
+
+def title_delta(box,label):
+    return (box['min_m'][0]-label['min_m'][0],
+            box['min_m'][1]-TITLE_GAP_M-label['max_m'][1])
+
+
+def verify_viewport(view,record):
+    vp = placed_viewports().get(eid(view))
+    require(vp is not None,'Viewport ausente de la lámina')
+    actual = viewport_snapshot(vp)
+    for i in (0,1):
+        check(actual['center_m'][i],record['expected_center_m'][i],
+              'Centro de viewport en lámina',SHEET_TOL_M)
+    if record.get('title_adjusted'):
+        require('label' in actual,'Título no medible')
+        dx,dy = title_delta(actual['box'],actual['label'])
+        check(dx,0,'Alineación izquierda de título',SHEET_TOL_M)
+        check(dy,0,'Separación de título',SHEET_TOL_M)
+        actual['title_gap_m'] = actual['box']['min_m'][1]-actual['label']['max_m'][1]
+    # El viewport incluye anotaciones. No debe ser menor que el crop de modelo
+    # proyectado a papel en vistas sin rotación; informar, no alterar escala.
+    if vp.Rotation == getattr(DB.ViewportRotation,'None'):
+        crop = crop_bounds(view)
+        model_paper = [(crop['max_m'][i]-crop['min_m'][i])/float(view.Scale) for i in (0,1)]
+        box_size = [actual['box']['max_m'][i]-actual['box']['min_m'][i] for i in (0,1)]
+        actual['crop_paper_size_m'] = model_paper
+        actual['box_size_m'] = box_size
+        if any(box_size[i]+0.002<model_paper[i] for i in (0,1)):
+            actual['size_issue'] = 'Viewport menor que el crop esperado a la escala de la vista'
+    return actual
+
+
+def set_documentation_viewport(view,record,baseline):
+    vp = placed_viewports().get(eid(view))
+    require(vp is not None,'Vista sin viewport en lámina')
+    require(baseline and 'center_m' in baseline,'Sin posición original verificable')
+    record['before'] = viewport_snapshot(vp)
+    record['master'] = baseline
+    record['expected_center_m'] = baseline['center_m']
+    center = record['expected_center_m']
+    actual = record['before']['center_m']
+    if any(abs(actual[i]-center[i])>SHEET_TOL_M/2 for i in (0,1)):
+        vp.SetBoxCenter(DB.XYZ(*(ft(x) for x in center)))
+        doc.Regenerate()
+    state = viewport_snapshot(vp)
+    if 'label_read_error' in state:
+        raise RuntimeError('No se pudo leer título: '+state['label_read_error'])
+    if 'label' in state:
+        require(vp.Rotation == getattr(DB.ViewportRotation,'None'),
+                'Viewport rotado: conservar título y ajustar manualmente')
+        # Medir el título real (incluye número y texto), no suponer su tamaño.
+        # Dos iteraciones permiten corregir un eventual ajuste tras regenerar.
+        for _ in range(2):
+            dx,dy = title_delta(state['box'],state['label'])
+            if max(abs(dx),abs(dy))<=SHEET_TOL_M/2: break
+            old = vp.LabelOffset
+            vp.LabelOffset = DB.XYZ(old.X+ft(dx),old.Y+ft(dy),0)
+            doc.Regenerate()
+            state = viewport_snapshot(vp)
+            require('label' in state,'Título no medible tras ajuste')
+        record['title_adjusted'] = True
+    else:
+        record['title_adjusted'] = False
+        record['title_note'] = 'Sin título visible medible; no se modifica'
+    record['after'] = verify_viewport(view,record)
+
+
+def sheet_overlaps(states):
+    # No reordenar láminas automáticamente; detectar intersecciones en papel.
+    regions = [(i,k,r[k]) for i,r in states.items() for k in ('box','label') if k in r]
+    issues = []
+    for j,(i,k,a) in enumerate(regions):
+        for q,l,b in regions[j+1:]:
+            if i==q and k==l: continue
+            overlap = [min(a['max_m'][d],b['max_m'][d])-max(a['min_m'][d],b['min_m'][d]) for d in (0,1)]
+            if min(overlap)>SHEET_TOL_M:
+                issues.append({'a':i+':'+k,'b':q+':'+l,'overlap_mm':[round(v*1000,2) for v in overlap]})
+    return issues
+
+
 def verify_documentation_record(view,record):
+    if record['kind']=='viewport':
+        return verify_viewport(view,record)
     if record['kind']=='crop':
         actual = crop_bounds(view)
         expected = record['expected']
         require(actual['active'],'Crop no activo')
+        # Verificar nuevamente la proyección global con el transform actual.
+        world = record['target_world_m']
+        a,b = crop_expected(view,world['min_m'],world['max_m'])
+        projected = {'min_m':[scaled(v) for v in a],'max_m':[scaled(v) for v in b]}
+        for key in ('min_m','max_m'):
+            for i in (0,1):
+                check(actual[key][i],projected[key][i],'Crop global '+key,0.002)
         for key in ('min_m','max_m'):
             for i in (0,1):
                 check(actual[key][i],expected[key][i],'Crop '+key,0.002)
@@ -541,6 +675,10 @@ def update_documentation(exp,g,report):
     jobs = [(VIEW_FOOTING_TOP,'range',lambda v,r:set_footing_view_range(v,g['t'],r))]
     for i,(lo,hi) in documentation_targets(exp).items():
         jobs.append((i,'crop',lambda v,r,lo=lo,hi=hi:set_documentation_crop(v,lo,hi,r)))
+    # Primero recortes y rango; luego centros y títulos sobre la lámina real.
+    for i in documentation_targets(exp):
+        jobs.append((i,'viewport',lambda v,r,i=i:set_documentation_viewport(
+            v,r,report.get('viewports_before',{}).get(str(i)))))
     for i,kind,action in jobs:
         v=get(i); record={'view_id':i,'name':name(v),'kind':kind}; records.append(record)
         sub=DB.SubTransaction(doc)
@@ -562,24 +700,42 @@ def review_documentation(report):
         if record['status']!='updated': continue
         try:
             record['postcommit']=verify_documentation_record(get(record['view_id']),record)
+            if record['postcommit'].get('size_issue'):
+                report['view_adjustment_issues'].append({'view_id':record['view_id'],'kind':record['kind'],'error':record['postcommit']['size_issue']})
         except Exception as ex:
             record['status']='review_postcommit';record['error']=str(ex)
             report['view_adjustment_issues'].append({'view_id':record['view_id'],'kind':record['kind'],'error':str(ex)})
 
 
-def report_folder():
+    try:
+        report['viewports_after'] = viewport_baseline()
+        report['viewport_overlaps'] = sheet_overlaps(report['viewports_after'])
+    except Exception as ex:
+        report['view_adjustment_issues'].append({'kind':'sheet','error':str(ex)})
+
+
+def output_folder():
     root=PROJECT_ROOT
     if root is None and doc is not None and doc.PathName:
         root=next((p for p in Path(str(doc.PathName)).resolve().parents
                    if (p/'src'/'revit'/'datos.py').is_file()),None)
     require(root is not None,'No se pudo localizar la raíz del proyecto para guardar JSON')
-    folder=root/'output'/'revit'/'json'
+    folder=root/'output'/'revit'
     folder.mkdir(parents=True,exist_ok=True)
-    return str(folder)
+    return folder
 
 
-def write_report(report,wall):
-    folder=report_folder()
+def new_run_folder(mode):
+    global RUN_FOLDER
+    prefix={'apply':'Muros_Generados_', 'test':'Muros_Pruebas_', 'error':'Muros_Error_'}[mode]
+    folder=output_folder()/(prefix+datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+    folder.mkdir()
+    RUN_FOLDER=str(folder)
+    return RUN_FOLDER
+
+
+def write_report(report,wall,folder=None):
+    folder=folder or RUN_FOLDER or new_run_folder('error')
     safe_wall=''.join(c if c.isalnum() or c in '-_' else '_' for c in wall) or 'ERROR'
     path=os.path.join(folder,"Muros_Revision_"+safe_wall+"_"+datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")+".json")
     with open(path,"w",encoding="utf-8") as f:
@@ -587,7 +743,14 @@ def write_report(report,wall):
     return path
 
 
-# Validaciones geométricas y de acero; guardado solo en batch.
+def write_summary(result,folder):
+    result['summary']=os.path.join(folder,'resumen_'+os.path.basename(folder)+'.json')
+    with open(result['summary'],'w',encoding='utf-8') as f:
+        json.dump(result,f,ensure_ascii=False,indent=2,allow_nan=False)
+    return result
+
+
+# Validaciones geométricas y de acero; guardado en apply sobre copias independientes.
 DIA = {'3/8"':0.009525,'1/2"':0.0127,'5/8"':0.015875,'3/4"':0.01905}
 COVER = 0.075
 
@@ -1154,12 +1317,10 @@ def diagnose_constraints(report):
 def generate(wall,mode):
     require(doc is not None and not doc.IsFamilyDocument and not doc.IsModifiable,'Abra una copia local sin transacciones activas')
     require(str(doc.Application.VersionNumber)=='2026','Revit 2026 requerido')
-    require(wall in TARGETS and mode in ('height','delete','test','apply'),'Modo no válido')
+    require(wall in TARGETS and mode in ('test','apply'),'Modo no válido')
     target=TARGETS[wall];g=target['geometry'];L=target['module_m'];path=str(doc.PathName)
-    require(mode!='delete' or g['dk']==0,'delete solo para muros sin dentellón')
-    require(mode!='height' or (close(g['bf1'],0.30) and close(g['bf2'],0.30) and close(g['t'],0.40)), 'Modo height solo para sección original de 30/40 cm; use test')
     stem=os.path.splitext(os.path.basename(path))[0].upper().split(' (')[0].split('(')[0].strip()
-    require(stem.endswith('_GEN') if mode=='apply' else (master_name(path) or stem.endswith('_GEN')), 'Utilice copia _GEN para apply; plantilla.rvt o maestro _TEST/_MASTER para test')
+    require(stem.endswith('_GEN') if mode=='apply' else (master_name(path) or stem.endswith('_GEN')), 'Apply interno requiere copia _GEN; test requiere plantilla.rvt o maestro _TEST/_MASTER')
     start=snapshot();check_baseline(start); tags=tag_targets(); initial_warnings=warnings()
     initial_grid_b=grid_coordinate(get(GRIDS['B']),0)
     initial_y=grid_coordinate(get(GRIDS['1']),1)
@@ -1171,7 +1332,10 @@ def generate(wall,mode):
     require(initial_rebars==set(SETS.values()), 'Maestro contiene armaduras adicionales; usar plantilla sin bastones')
     initial_constraints=constraint_snapshot()
     start_width_mode=val(doc.GetElement(get(HOSTS['pantalla']).GetTypeId()),'WALL_TYPE_WIDTH_MEASURED_AT','AsInteger')
-    report={'revision':'05.6','wall':wall,'mode':mode,'target':target,'before':start,'source_document':path,'diagnostic_only':mode!='apply','design_flags':target['flags'],'bastones_not_in_final_model':bool(target['bastones']),'manual_bastones_pending':target['bastones']}
+    report={'revision':'05.8','wall':wall,'mode':mode,'target':target,'before':start,'source_document':path,'diagnostic_only':mode!='apply','design_flags':target['flags'],'bastones_not_in_final_model':bool(target['bastones']),'manual_bastones_pending':target['bastones']}
+    if mode in ('test','apply'):
+        try: report['viewports_before']=viewport_baseline()
+        except Exception as ex: report['viewports_before_error']=str(ex)
     report['constraints_before']=initial_constraints
     report['initial_dimension_ids']=sorted(initial_dims)
     ff_tags=[e for e in collect(DB.IndependentTag) if 1708201 in tags.get(str(eid(e)),[])]
@@ -1181,15 +1345,11 @@ def generate(wall,mode):
     try:
         require(group.Start()==DB.TransactionStatus.Started,'Grupo no iniciado');tx=DB.Transaction(doc,'Actualizar geometría y acero');require(tx.Start()==DB.TransactionStatus.Started,'Transacción no iniciada')
         expected_tags=tags; no_key=g['dk']==0
-        if mode=='delete' or (no_key and mode in ('test','apply')):
+        if no_key:
             report['stage']='delete_key';expected_tags=deletion_probe(report,tags)
             report['after_delete']=snapshot(True)
-        if mode!='delete':
-            if mode in ('test','apply'):
-                report['stage']='footing_thickness';resize_footing(g,report)
-            report['stage']='height';set_level('Pantalla',g['t']+g['Hp']);report['after_height']=snapshot(no_key and mode!='height')
-            if mode=='height':
-                h=report['after_height']['hosts']['pantalla'];check(h['bbox']['max_m'][2],g['t']+g['Hp'],'Coronación');check(h['volume_m3'],L*g['Hp']*0.30,'Volumen de pantalla rectangular',0.002)
+        report['stage']='footing_thickness';resize_footing(g,report)
+        report['stage']='height';set_level('Pantalla',g['t']+g['Hp']);report['after_height']=snapshot(no_key)
         if mode in ('test','apply'):
             report['stage']='taper';w=get(HOSTS['pantalla']); y=grid_coordinate(get(GRIDS['1']),1)
             planes=resize_screen(g,report,initial_back,y,L)
@@ -1219,7 +1379,7 @@ def generate(wall,mode):
             update_documentation(exp,g,report)
             report['constraints_precommit']=constraint_snapshot()
         report['stage']='commit';require(tx.Commit()==DB.TransactionStatus.Committed,'No se confirmó transacción de ensayo')
-        report['after']=snapshot(mode=='delete' or (no_key and mode!='height'))
+        report['after']=snapshot(no_key)
         report['lost_dimension_ids']=sorted(initial_dims-{eid(e) for e in collect(DB.Dimension)})
         # Solo pérdidas dependientes de la eliminación del dentellón; nunca se borran cotas explícitamente.
         allowed_lost=set(report.get('deleted_ids',[]))
@@ -1245,7 +1405,7 @@ def generate(wall,mode):
         report['constraints_after']=constraint_snapshot()
         report['constraint_activations']={}
         report['constraint_issues']=compare_constraints(initial_constraints,report['constraints_after'],
-                                                        no_key and mode!='height',report['constraint_activations'])
+                                                        no_key,report['constraint_activations'])
         report['constraint_diagnostics']=diagnose_constraints(report)
         report['new_warnings']=[{'description':a,'ids':list(b)} for a,b in sorted(warnings()-initial_warnings)]
         report['tags_preserved']=tag_targets()==expected_tags
@@ -1253,7 +1413,7 @@ def generate(wall,mode):
         require(report['tags_preserved'] and report['views_preserved'],'Se perdieron tags o vistas protegidas')
         centerline_issues={k:v.get('error') or v.get('review') for k,v in report.get('centerlines',{}).items() if v.get('review') or v.get('error')}
         report['centerline_issues']=centerline_issues
-        report['review_reasons']=[k for k in ('new_warnings','lost_dimension_ids','design_flags','manual_bastones_pending','bastones_anchor_review','manual_tag_views_pending','centerline_issues','constraint_issues','footing_cover_issues','bastones_interferences','view_adjustment_issues') if report.get(k)]
+        report['review_reasons']=[k for k in ('new_warnings','lost_dimension_ids','design_flags','manual_bastones_pending','bastones_anchor_review','manual_tag_views_pending','centerline_issues','constraint_issues','footing_cover_issues','bastones_interferences','view_adjustment_issues','viewport_overlaps') if report.get(k)]
         report['status']=('REVIEW_' if report['review_reasons'] else 'OK_')+('APPLY' if mode=='apply' else 'TEST')
         if mode=='apply':
             require(not centerline_issues and not report['new_warnings'] and not report['constraint_issues'] and not report.get('footing_cover_issues'), 'Validación técnica requiere revisión; no se conserva el modelo: '+str(report['review_reasons']))
@@ -1272,6 +1432,11 @@ def generate(wall,mode):
         else:
             try: report['state_restored']=snapshot()==start and constraint_snapshot()==initial_constraints and tag_targets()==tags and get(SHEET).SheetNumber=='M01' and initial_dims=={eid(e) for e in collect(DB.Dimension)} and initial_rebars=={eid(e) for e in collect(Rebar)} and initial_views==sorted(int(x.Value) for x in get(SHEET).GetAllPlacedViews()) and start_width_mode==val(doc.GetElement(get(HOSTS['pantalla']).GetTypeId()),'WALL_TYPE_WIDTH_MEASURED_AT','AsInteger')
             except Exception:report['state_restored']=False
+            if report.get('viewports_before'):
+                try:
+                    report['viewports_restored']=viewport_baseline()==report['viewports_before']
+                    report['state_restored']=report['state_restored'] and report['viewports_restored']
+                except Exception as ex: report['viewport_restore_check_error']=str(ex)
             if not report['state_restored']:report['status']='ERROR_RESTORE'
     report['saved_by_script']=False
     return report
@@ -1282,7 +1447,7 @@ def digest(path):
         for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
     return h.hexdigest()
 
-def batch(walls):
+def apply_models(walls,folder):
     global doc
     master=doc
     source=str(master.PathName)
@@ -1294,10 +1459,8 @@ def batch(walls):
     start=snapshot();check_baseline(start)
     initial_tags=tag_targets()
     initial_hash=digest(source)
-    folder=os.path.join(str(PROJECT_ROOT),'output','revit','Muros_Generados_'+datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-    os.makedirs(folder)
     staging=os.path.join(folder,'_staging');os.mkdir(staging)
-    result={'revision':'05.6','source':source,'folder':folder,'results':[],'master_hash_before':initial_hash}
+    result={'revision':'05.8','source':source,'folder':folder,'results':[],'master_hash_before':initial_hash}
     for wall in walls:
         copy_path=os.path.join(staging,wall+'_GEN.rvt')
         final_path=os.path.join(folder,wall+'.rvt')
@@ -1351,7 +1514,7 @@ def batch(walls):
                     except OSError: pass
             if rec.get('saved_by_script') and closed:
                 rec['stage']='finalization'
-            report_path=write_report(rec,wall)
+            report_path=write_report(rec,wall,folder)
             result['results'].append({'wall':wall,'status':rec['status'],'stage':rec['stage'],'saved':rec.get('saved_by_script',False),'closed':closed,'report':report_path,'rvt':rec.get('output_rvt'),'review_reasons':rec.get('review_reasons',[])})
         if not closed: break
     try:
@@ -1366,30 +1529,55 @@ def batch(walls):
     result['generated_count']=sum(1 for x in result['results'] if x['saved'] and x['closed'])
     try: os.rmdir(staging)
     except OSError: pass
-    result['summary']=os.path.join(report_folder(),'resumen_'+os.path.basename(folder)+'.json')
-    with open(result['summary'],'w',encoding='utf-8') as f:json.dump(result,f,ensure_ascii=False,indent=2,allow_nan=False)
     return result
 
-def main():
-    load_targets()
-    wall,mode=[x.strip() for x in str(IN[0]).split('|')]
-    wall=wall.upper();mode=mode.lower()
-    if wall=='BATCH' and mode=='apply':
-        return batch(list(TARGETS))
-    if wall in TARGETS and mode=='batch':
-        return batch([wall])
-    if wall=='BATCH' and mode=='test':
-        results=[]
-        for w in TARGETS:
+
+def parse_command(command):
+    parts=[x.strip() for x in str(command).split('|')]
+    require(len(parts)==2 and all(parts),'Formato requerido: MURO|test, MURO|apply, BATCH|test o BATCH|apply')
+    wall,mode=parts[0].upper(),parts[1].lower()
+    require(mode in ('test','apply'),'Modo no válido: use test o apply')
+    require(wall=='BATCH' or wall in TARGETS,'Muro no encontrado en Excel: '+wall)
+    return wall,mode
+
+
+def test_models(walls,folder):
+    results=[]
+    for w in walls:
+        # generate comprueba la restauración del maestro; detener si no está garantizada.
+        try:
             report=generate(w,'test')
-            results.append({'wall':w,'status':report['status'],'state_restored':report['state_restored'],'report':write_report(report,w)})
-            if not report['state_restored']:break
-        return {'status':'OK_BATCH_TEST' if len(results)==len(TARGETS) and all(r['status']=='OK_TEST' and r['state_restored'] for r in results) else 'REVIEW_BATCH_TEST','results':results}
-    report=generate(wall,mode)
-    return {'status':report['status'],'report':write_report(report,wall),'state_restored':report['state_restored'],'changes_applied':report['changes_applied'],'stage':report.get('stage')}
+        except Exception:
+            report={'revision':'05.8','wall':w,'mode':'test','status':'ERROR',
+                    'stage':'preflight','state_restored':False,'traceback':traceback.format_exc()}
+        results.append({'wall':w,'status':report['status'],'state_restored':report['state_restored'],
+                        'report':write_report(report,w,folder),'review_reasons':report.get('review_reasons',[])})
+        if not report['state_restored']:break
+    complete=len(results)==len(walls) and all(r['state_restored'] and r['status'] in ('OK_TEST','REVIEW_TEST') for r in results)
+    status=('REVIEW_BATCH_TEST' if any(r['status']=='REVIEW_TEST' for r in results) else 'OK_BATCH_TEST') if complete else 'INCOMPLETE_BATCH'
+    return {'revision':'05.8','mode':'test','folder':folder,'status':status,
+            'complete':complete,'results':results}
+
+
+def main():
+    global RUN_FOLDER
+    RUN_FOLDER=None
+    load_targets()
+    wall,mode=parse_command(IN[0])
+    require(master_name(str(doc.PathName)), 'Abra templates/revit/plantilla.rvt o maestro _TEST/_MASTER')
+    folder=new_run_folder(mode)
+    walls=list(TARGETS) if wall=='BATCH' else [wall]
+    # Nunca aplicar sobre el maestro activo, incluso si se selecciona un único muro.
+    result=apply_models(walls,folder) if mode=='apply' else test_models(walls,folder)
+    result['selection']=wall
+    result['mode']=mode
+    if wall!='BATCH':
+        first=result['results'][0]
+        result['status']=first['status'] if mode=='test' or result['complete'] else 'ERROR'
+    return write_summary(result,folder)
 
 try: OUT=main()
 except Exception:
-    OUT={'status':'ERROR','stage':'preflight','traceback':traceback.format_exc()}
+    OUT={'revision':'05.8','status':'ERROR','stage':'preflight','traceback':traceback.format_exc()}
     try: OUT['report']=write_report(OUT.copy(),str(IN[0]).split('|')[0].strip().upper())
     except Exception: pass
