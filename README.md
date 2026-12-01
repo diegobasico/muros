@@ -136,9 +136,18 @@ Se crean conjuntos nativos de Revit (`Rebar.CreateFromCurves`) intercalados en l
 
 En la vista de acero superior de zapata, el View Range queda referido al nivel Zapata: Top = `t + 0.10 m`, Cut Plane = `t - 0.05 m`, Bottom y View Depth = `t - 0.10 m`.
 
-Los recortes rectangulares de elevaciones (incluido el dentellón si existe) y plantas de zapata se ajustan con un margen de 15 cm (`CROP_MARGIN_M = 0.15` en `generador.py`). En el corte transversal se considera el mismo margen lateral y sobre la coronación, y 70 cm bajo el fondo del dentellón o, si no existe, bajo el fondo de la zapata (`TRANSVERSE_BOTTOM_MARGIN_M = 0.70`). Con `z = 0` en el fondo de zapata, los límites verticales transversales son `t + Hp + 0.15` y `-dk - 0.70`.
+Los recortes rectangulares de elevaciones (incluido el dentellón si existe), plantas de zapata y corte transversal se ajustan con 20 cm horizontales (`CROP_HORIZONTAL_MARGIN_M = 0.20`) y 10 cm verticales (`CROP_VERTICAL_MARGIN_M = 0.10`) en los ejes locales de la vista. Se sustituye el margen inferior especial de 70 cm del corte transversal por 10 cm; con `z = 0` en el fondo de zapata, los límites verticales son `t + Hp + 0.10` y `-dk - 0.10`. El SectionBox del isométrico utiliza 20 cm en X/Y y 10 cm en Z globales, incluye todo el concreto, desactiva el Crop Region 2D heredado y conserva la cámara.
 
-Se conserva el centro original de los viewports y se ajustan los títulos para alinearlos al borde izquierdo y separarlos 3 mm en papel (`TITLE_GAP_M = 0.003`). Se registran superposiciones, sin redistribuir automáticamente la lámina. No se modifican explícitamente la isometría, profundidad de corte, Annotation Crop ni escalas. Los recortes incompatibles o bloqueados se registran para revisión manual.
+En una sola lámina se conservan inicialmente los centros originales de los viewports. Los títulos se alinean al borde izquierdo sin separación adicional (`TITLE_GAP_M = 0.0`). Las seis vistas de modelo quedan a escala 1:20 (`MODEL_VIEW_SCALE = 20`); no se reduce la escala. La leyenda conserva su escala original. No se alteran la profundidad de corte ni Annotation Crop.
+
+**Distribución de láminas.** Si las envolventes reales de los viewports y títulos se solapan entre sí, invaden la leyenda o exceden la zona útil, el generador crea dos láminas en el mismo RVT:
+
+- `<muro>-01`: acero superior e inferior de zapata apilados a la izquierda; isometría a la derecha.
+- `<muro>-02`: elevaciones de acero trasdós e intradós apiladas a la izquierda; corte transversal a la derecha.
+
+La segunda hoja se crea con el mismo cajetín que la lámina maestra. La Legend existente se coloca en ambas hojas con sus coordenadas y tipo originales. Si la composición inicial cabe, se conserva una sola lámina `<muro>`. Se permite contacto entre las envolventes de viewports y títulos sin separación adicional (`SHEET_SPACING_M = 0.0`), no solapes. La zona útil conserva el margen exterior de 15 mm (`SHEET_FRAME_MARGIN_M`) y la envolvente original expandida 20 mm (`SHEET_TEMPLATE_EXPANSION_M`). Puede especificarse mediante `SHEET_USABLE_BOUNDS_M = (xmin, ymin, xmax, ymax)` en metros de papel; no se detectan gráficamente los límites interiores del cajetín.
+
+La columna derecha se ajusta a las envolventes medidas y a la leyenda fija. Si persiste un conflicto a 1:20, se conserva la distribución de dos láminas para revisión manual (`sheet_layout.status = review_fit`). Si falla la API, se revierte la redistribución y se registra el error. No se crean terceras láminas ni se reducen escalas. Verificar los planos visualmente antes de emitirlos.
 
 #### Validación y estados de ejecución
 
@@ -152,7 +161,7 @@ Probar primero un muro con bastones y luego el lote completo. Cada ejecución cr
 | `REVIEW_APPLY` / `REVIEW_BATCH` | Modelo generado para revisión, con observaciones pendientes. |
 | `ERROR` / `INCOMPLETE_BATCH` | Error de ejecución o lote incompleto. |
 
-Revisar `review_reasons`, `constraint_issues`, `constraint_diagnostics`, `centerline_issues`, `footing_cover_issues`, `unexpected_lost_dimension_ids`, `new_warnings`, `bastones_created`, `bastones_interferences`, `view_adjustments`, `view_adjustment_issues`, `viewports_before`, `viewports_after` y `viewport_overlaps` cuando estén disponibles. Se registran las restricciones por etapas (geometría, acero, regeneración y commit), y se comprueba el recubrimiento de las capas principales de zapata. Los modos de prueba revierten sus cambios; los ID de los bastones creados durante la prueba son transitorios.
+Revisar `review_reasons`, `constraint_issues`, `constraint_diagnostics`, `centerline_issues`, `footing_cover_issues`, `unexpected_lost_dimension_ids`, `new_warnings`, `bastones_created`, `bastones_interferences`, `view_adjustments`, `view_adjustment_issues`, `viewports_before`, `viewports_after`, `viewport_overlaps` y `sheet_layout` (modo, número de hojas, límites útiles, distribución, escalas, desbordamientos y viewports de cada hoja) cuando estén disponibles. Se registran las restricciones por etapas (geometría, acero, regeneración y commit), y se comprueba el recubrimiento de las capas principales de zapata. Los modos de prueba revierten sus cambios; los ID de los bastones creados durante la prueba son transitorios.
 
 Las incidencias técnicas de restricciones, geometría, recubrimiento o advertencias nuevas bloquean la consolidación. Los solapes estimados de bastones, anclajes referenciales, ajustes de vistas fallidos y pérdidas previstas de anotaciones dependientes del dentellón pueden quedar como observaciones de revisión. Un estado de ejecución satisfactorio no certifica el diseño ni sustituye la revisión de los planos.
 
@@ -174,4 +183,4 @@ Git conserva el código, la documentación, el lockfile y las plantillas de entr
 
 ## Alcance de esta versión
 
-Versión inicial del paquete: **0.1.0**. Generador Revit: revisión **05.8**. Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
+Versión inicial del paquete: **0.1.0**. Generador Revit: revisión **06.2**. Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
