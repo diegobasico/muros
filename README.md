@@ -30,6 +30,7 @@ muros/
 │   │   ├── batch.py           # Optimización por lotes
 │   │   ├── mathcad.py         # Generación de hojas MCDX
 │   │   ├── mathcad_run.py     # Recálculo COM y verificación
+│   │   ├── revit_run.py      # Apertura de la plantilla RVT
 │   │   └── model/             # Generación y validación de modelos S2K
 │   └── revit/
 │       ├── datos.py          # Lectura y validación de Excel y Mathcad
@@ -45,8 +46,9 @@ muros/
     ├── mathcad/
     ├── s2k/
     └── revit/
-        ├── Muros_Pruebas_.../     # JSON de pruebas y resumen
-        └── Muros_Generados_.../   # RVT, JSON individuales y resumen
+        ├── _launcher/           # Grafos temporales, puente y resultado del lanzamiento
+        ├── Muros_Pruebas_.../     # JSON por muro y resumen
+        └── Muros_Generados_.../   # RVT y JSON por muro; resumen en raíz del lote
 ```
 
 ## Comandos y flujo de trabajo
@@ -57,6 +59,7 @@ muros/
 | `uv run batch-optimize` | Optimiza los muros de `batch.py` y genera las hojas MCDX. |
 | `uv run mathcad` | Recalcula y guarda las hojas, y contrasta sus factores de seguridad con Python. |
 | `uv run model` | Genera y verifica los modelos S2K a partir de las hojas Mathcad recalculadas. |
+| `uv run revit` | Abre la plantilla RVT mediante Windows. |
 
 ### 1. Optimización y verificación geotécnica
 
@@ -99,9 +102,9 @@ El lector descubre dinámicamente las hojas de muro del Excel, excluyendo la hoj
 
 Requiere el maestro `templates/revit/plantilla.rvt` guardado, sin bastones, con las familias, conjuntos de armadura, restricciones, vistas y cotas esperados por el generador. El script utiliza identificadores de elementos y vistas de este maestro; otra plantilla requiere adaptar y comprobar esas referencias.
 
-1. Abrir `templates/revit/plantilla.rvt` en Revit 2026.
+1. Ejecutar `uv run revit` para abrir `templates/revit/plantilla.rvt` en Revit 2026.
 2. Abrir `src/revit/generador.dyn` en Dynamo, en modo Manual.
-3. Cambiar el código del nodo de entrada al modo deseado y ejecutar.
+3. Comprobar la entrada predeterminada `"BATCH|apply";` (o cambiarla para desarrollo) y pulsar Run.
 
 | Entrada del nodo | Operación |
 |---|---|
@@ -112,7 +115,17 @@ Requiere el maestro `templates/revit/plantilla.rvt` guardado, sin bastones, con 
 
 La sintaxis es `MURO|test`, `MURO|apply`, `BATCH|test` o `BATCH|apply`. El primer término selecciona un muro o todos los muros (`BATCH`); el segundo determina si se prueba o se guarda. Sustituir M05-A por el nombre de la hoja correspondiente. Los antiguos modos `MURO|batch`, `height` y `delete` ya no se admiten. Tanto para `test` como para `apply`, abrir el maestro guardado; `apply` crea y abre copias temporales internamente, guarda los resultados independientes y conserva el maestro. No abrir ni crear copias `_GEN` manualmente. Se admite un maestro alternativo `_TEST` o `_MASTER` dentro del proyecto.
 
-No existe actualmente el comando `uv run revit`: el motor se ejecuta dentro de Revit mediante Dynamo. El código Python de `generador.dyn` debe mantenerse sincronizado con `generador.py`; `datos.py` se carga durante la ejecución.
+#### Lanzador desde terminal
+
+```powershell
+uv run revit
+```
+
+Abre `templates/revit/plantilla.rvt` mediante la asociación de archivos de Windows (`os.startfile`). No requiere complementos, SDK de .NET, journals ni configuración adicional. Windows y Revit determinan si se abre una nueva sesión o se utiliza una existente. El comando no confirma que el documento haya terminado de abrirse.
+
+En Revit, abrir Dynamo y cargar `src/revit/generador.dyn`. El grafo se distribuye en modo Manual con `"BATCH|apply";` como entrada predeterminada; pulsar Run cuando corresponda. Las pruebas y la selección individual siguen disponibles editando el nodo de entrada. El lanzador no modifica el grafo ni las plantillas.
+
+Si se instaló el bridge anterior, cerrar Revit y retirar únicamente `MurosBridge.addin` de `%APPDATA%/Autodesk/Revit/Addins/2026/`. El código fuente `src/revit/bridge/` ya no es necesario. No se requiere desinstalar .NET.
 
 #### Armaduras y bastones
 
@@ -136,7 +149,7 @@ Se crean conjuntos nativos de Revit (`Rebar.CreateFromCurves`) intercalados en l
 
 En la vista de acero superior de zapata, el View Range queda referido al nivel Zapata: Top = `t + 0.10 m`, Cut Plane = `t - 0.05 m`, Bottom y View Depth = `t - 0.10 m`.
 
-Los recortes rectangulares de elevaciones (incluido el dentellón si existe), plantas de zapata y corte transversal se ajustan con 20 cm horizontales (`CROP_HORIZONTAL_MARGIN_M = 0.20`) y 10 cm verticales (`CROP_VERTICAL_MARGIN_M = 0.10`) en los ejes locales de la vista. Se sustituye el margen inferior especial de 70 cm del corte transversal por 10 cm; con `z = 0` en el fondo de zapata, los límites verticales son `t + Hp + 0.10` y `-dk - 0.10`. El SectionBox del isométrico utiliza 20 cm en X/Y y 10 cm en Z globales, incluye todo el concreto, desactiva el Crop Region 2D heredado y conserva la cámara.
+Los recortes rectangulares de elevaciones (incluido el dentellón si existe), plantas de zapata y corte transversal se ajustan con 20 cm horizontales (`CROP_HORIZONTAL_MARGIN_M = 0.20`) y 5 cm verticales (`CROP_VERTICAL_MARGIN_M = 0.05`) en los ejes locales de la vista. Se sustituye el margen inferior especial de 70 cm del corte transversal por 5 cm; con `z = 0` en el fondo de zapata, los límites verticales son `t + Hp + 0.05` y `-dk - 0.05`. El SectionBox del isométrico utiliza 20 cm en X/Y y 5 cm en Z globales, incluye todo el concreto, desactiva el Crop Region 2D heredado y conserva la cámara.
 
 En una sola lámina se conservan inicialmente los centros originales de los viewports. Los títulos se alinean al borde izquierdo sin separación adicional (`TITLE_GAP_M = 0.0`). Las seis vistas de modelo quedan a escala 1:20 (`MODEL_VIEW_SCALE = 20`); no se reduce la escala. La leyenda conserva su escala original. No se alteran la profundidad de corte ni Annotation Crop.
 
@@ -147,11 +160,24 @@ En una sola lámina se conservan inicialmente los centros originales de los view
 
 La segunda hoja se crea con el mismo cajetín que la lámina maestra. La Legend existente se coloca en ambas hojas con sus coordenadas y tipo originales. Si la composición inicial cabe, se conserva una sola lámina `<muro>`. Se permite contacto entre las envolventes de viewports y títulos sin separación adicional (`SHEET_SPACING_M = 0.0`), no solapes. La zona útil conserva el margen exterior de 15 mm (`SHEET_FRAME_MARGIN_M`) y la envolvente original expandida 20 mm (`SHEET_TEMPLATE_EXPANSION_M`). Puede especificarse mediante `SHEET_USABLE_BOUNDS_M = (xmin, ymin, xmax, ymax)` en metros de papel; no se detectan gráficamente los límites interiores del cajetín.
 
-La columna derecha se ajusta a las envolventes medidas y a la leyenda fija. Si persiste un conflicto a 1:20, se conserva la distribución de dos láminas para revisión manual (`sheet_layout.status = review_fit`). Si falla la API, se revierte la redistribución y se registra el error. No se crean terceras láminas ni se reducen escalas. Verificar los planos visualmente antes de emitirlos.
+Las dos columnas se centran con espacios libres equivalentes cuando las dimensiones lo permiten. La columna derecha se ajusta a las envolventes medidas y a la leyenda fija. Si persiste un conflicto a 1:20, se conserva la distribución de dos láminas para revisión manual (`sheet_layout.status = review_fit`). Si falla la API, se revierte la redistribución y se registra el error. No se crean terceras láminas ni se reducen escalas. Verificar los planos visualmente antes de emitirlos.
 
 #### Validación y estados de ejecución
 
-Probar primero un muro con bastones y luego el lote completo. Cada ejecución crea una carpeta nueva bajo `output/revit/`. En `apply`, los informes individuales y el resumen se guardan junto a los RVT en `Muros_Generados_.../`. En `test`, se guardan en `Muros_Pruebas_.../`, sin RVT. Los errores previos a una ejecución pueden registrarse en `Muros_Error_.../` si se localiza el proyecto. No se utiliza la antigua carpeta `output/revit/json/`; sus informes históricos pueden archivarse o eliminarse manualmente.
+Probar primero un muro con bastones y luego el lote completo. Cada ejecución crea una carpeta nueva bajo `output/revit/`. En `apply`, cada muro tiene una subcarpeta con su RVT y JSON en `Muros_Generados_.../`. En `test`, los JSON se guardan también por muro en `Muros_Pruebas_.../`, sin RVT. El resumen permanece en la raíz del lote. Ejemplo:
+
+```text
+output/revit/Muros_Generados_.../
+├── M01/
+│   ├── M01.rvt
+│   └── Muros_Revision_M01_....json
+├── M05-A/
+│   ├── M05-A.rvt
+│   └── Muros_Revision_M05-A_....json
+└── resumen_Muros_Generados_....json
+```
+
+ Los errores previos a una ejecución pueden registrarse en `Muros_Error_.../` si se localiza el proyecto. No se utiliza la antigua carpeta `output/revit/json/`; sus informes históricos pueden archivarse o eliminarse manualmente.
 
 | Estado | Interpretación |
 |---|---|
@@ -183,4 +209,4 @@ Git conserva el código, la documentación, el lockfile y las plantillas de entr
 
 ## Alcance de esta versión
 
-Versión inicial del paquete: **0.1.0**. Generador Revit: revisión **06.2**. Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
+Versión del paquete: **1.0.0**. Generador Revit: revisión **06.3** (cambios posteriores al release inicial, sin nuevo tag). Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.

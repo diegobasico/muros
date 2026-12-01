@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Fase 06.2: diagnóstico de restricciones y bastones nativos.
+# Revisión 06.3: carpetas por muro y lanzamiento desde uv.
 import clr
 import json
 import os
@@ -2686,7 +2686,7 @@ def generate(wall, mode):
         "AsInteger",
     )
     report = {
-        "revision": "06.2",
+        "revision": "06.3",
         "wall": wall,
         "mode": mode,
         "target": target,
@@ -3036,15 +3036,17 @@ def apply_models(walls, folder):
     staging = os.path.join(folder, "_staging")
     os.mkdir(staging)
     result = {
-        "revision": "06.2",
+        "revision": "06.3",
         "source": source,
         "folder": folder,
         "results": [],
         "master_hash_before": initial_hash,
     }
     for wall in walls:
+        wall_folder = os.path.join(folder, wall)
+        os.makedirs(wall_folder, exist_ok=False)
         copy_path = os.path.join(staging, wall + "_GEN.rvt")
-        final_path = os.path.join(folder, wall + ".rvt")
+        final_path = os.path.join(wall_folder, wall + ".rvt")
         opened = None
         saved = False
         closed = False
@@ -3113,7 +3115,7 @@ def apply_models(walls, folder):
                         pass
             if rec.get("saved_by_script") and closed:
                 rec["stage"] = "finalization"
-            report_path = write_report(rec, wall, folder)
+            report_path = write_report(rec, wall, wall_folder)
             result["results"].append(
                 {
                     "wall": wall,
@@ -3182,12 +3184,14 @@ def parse_command(command):
 def test_models(walls, folder):
     results = []
     for w in walls:
+        wall_folder = os.path.join(folder, w)
+        os.makedirs(wall_folder, exist_ok=False)
         # generate comprueba la restauración del maestro; detener si no está garantizada.
         try:
             report = generate(w, "test")
         except Exception:
             report = {
-                "revision": "06.2",
+                "revision": "06.3",
                 "wall": w,
                 "mode": "test",
                 "status": "ERROR",
@@ -3200,7 +3204,7 @@ def test_models(walls, folder):
                 "wall": w,
                 "status": report["status"],
                 "state_restored": report["state_restored"],
-                "report": write_report(report, w, folder),
+                "report": write_report(report, w, wall_folder),
                 "review_reasons": report.get("review_reasons", []),
             }
         )
@@ -3220,7 +3224,7 @@ def test_models(walls, folder):
         else "INCOMPLETE_BATCH"
     )
     return {
-        "revision": "06.2",
+        "revision": "06.3",
         "mode": "test",
         "folder": folder,
         "status": status,
@@ -3232,6 +3236,11 @@ def test_models(walls, folder):
 def main():
     global RUN_FOLDER
     RUN_FOLDER = None
+    expected_master = globals().get("LAUNCH_EXPECTED_MASTER")
+    if expected_master:
+        require(doc is not None and bool(doc.PathName) and
+                Path(str(doc.PathName)).resolve() == Path(expected_master).resolve(),
+                "Active el maestro indicado por uv run revit: " + expected_master)
     load_targets()
     wall, mode = parse_command(IN[0])
     require(
@@ -3258,7 +3267,7 @@ try:
     OUT = main()
 except Exception:
     OUT = {
-        "revision": "06.2",
+        "revision": "06.3",
         "status": "ERROR",
         "stage": "preflight",
         "traceback": traceback.format_exc(),
@@ -3269,3 +3278,14 @@ except Exception:
         )
     except Exception:
         pass
+
+# Resultado correlacionado con el grafo temporal creado por el lanzador uv.
+# No se usa en el grafo habitual. Escritura atómica para --wait.
+if globals().get("LAUNCH_RESULT_PATH"):
+    try:
+        result_path = Path(LAUNCH_RESULT_PATH)
+        tmp_path = result_path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(OUT, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        os.replace(str(tmp_path), str(result_path))
+    except Exception:
+        OUT["launch_result_error"] = traceback.format_exc()
