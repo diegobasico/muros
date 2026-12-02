@@ -60,3 +60,10 @@ htmlcov/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Civil 3D / complemento .NET
+/src/civil3d/bin/
+/src/civil3d/obj/
+*.dwl
+*.dwl2
+*.sv$

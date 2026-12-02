@@ -1,6 +1,6 @@
 # Muros
 
-Herramienta para la optimización geométrica, verificación geotécnica y modelado estructural de muros de contención de concreto armado en voladizo, con pantalla rectangular o trapezoidal, zapata y dentellón opcional. Integra Python, Mathcad Prime, SAP2000 y Revit.
+Herramienta para la optimización geométrica, verificación geotécnica y modelado estructural de muros de contención de concreto armado en voladizo, con pantalla rectangular o trapezoidal, zapata y dentellón opcional. Integra Python, Mathcad Prime, SAP2000, Revit y Civil 3D.
 
 ## Requisitos e instalación
 
@@ -8,6 +8,7 @@ Herramienta para la optimización geométrica, verificación geotécnica y model
 - Mathcad Prime 12 para el recálculo mediante COM.
 - SAP2000 v26 para importar, analizar y diseñar los modelos S2K.
 - Revit 2026 con Dynamo y motor CPython3 para el modelado de concreto y armaduras.
+- Civil 3D 2026 y .NET SDK 8 (x64) para el generador de ensamblajes.
 - Excel para actualizar y guardar la distribución de acero con sus fórmulas recalculadas.
 
 Desde la raíz del repositorio:
@@ -30,13 +31,16 @@ muros/
 │   │   ├── batch.py           # Optimización por lotes
 │   │   ├── mathcad.py         # Generación de hojas MCDX
 │   │   ├── mathcad_run.py     # Recálculo COM y verificación
+│   │   ├── civil3d.py        # CSV, geometría y lanzamiento Civil 3D
 │   │   ├── revit_run.py      # Apertura de la plantilla RVT
 │   │   └── model/             # Generación y validación de modelos S2K
+│   ├── civil3d/             # Complemento .NET para Civil 3D
 │   └── revit/
 │       ├── datos.py          # Lectura y validación de Excel y Mathcad
 │       ├── generador.py      # Motor de modelado Revit
 │       └── generador.dyn     # Grafo Dynamo (CPython3)
 ├── templates/
+│   ├── civil3d/plantilla.dwg # Ensamblaje maestro muro y estilo Muros
 │   ├── mathcad/plantilla.mcdx
 │   ├── sap2000/M01/M01.s2k   # Referencia de modelado
 │   ├── revit/plantilla.rvt   # Maestro sin bastones
@@ -45,6 +49,7 @@ muros/
     ├── optimizer/
     ├── mathcad/
     ├── s2k/
+    ├── civil3d/              # DWG, manifiesto y logs por lote
     └── revit/
         ├── _launcher/           # Grafos temporales, puente y resultado del lanzamiento
         ├── Muros_Pruebas_.../     # JSON por muro y resumen
@@ -60,6 +65,7 @@ muros/
 | `uv run mathcad` | Recalcula y guarda las hojas, y contrasta sus factores de seguridad con Python. |
 | `uv run model` | Genera y verifica los modelos S2K a partir de las hojas Mathcad recalculadas. |
 | `uv run revit` | Abre la plantilla RVT mediante Windows. |
+| `uv run civil3d` | Genera un DWG con los ensamblajes nativos a partir del CSV y el maestro. |
 
 ### 1. Optimización y verificación geotécnica
 
@@ -209,4 +215,36 @@ Git conserva el código, la documentación, el lockfile y las plantillas de entr
 
 ## Alcance de esta versión
 
-Versión del paquete: **1.0.0**. Generador Revit: revisión **06.3** (cambios posteriores al release inicial, sin nuevo tag). Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
+Versión del paquete: **1.1.2**. Generador Revit: revisión **06.3** (cambios posteriores al release inicial, sin nuevo tag). Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
+
+
+## Ensamblajes de movimiento de tierras en Civil 3D (v1.1.2)
+
+El comando lee `output/optimizer/resumen_DE.csv` (UTF-8 con BOM admitido, delimitador `;`) y toma `Muro, Hp, bp, bh, bf1, bf2, t, bk, dk, B`. No depende de Mathcad, de la lista de muros de `batch.py` ni de un número fijo de filas. Si existe `volumen`, comprueba que corresponda al área estructural sin sardinel. El CSV debe corresponder a la geometría definitiva; no debe regenerarse el optimizador innecesariamente si ya se aprobaron los resultados.
+
+La plantilla versionada `templates/civil3d/plantilla.dwg` contiene el ensamblaje `muro`, Code Set Style `Muros` y los diez componentes acordados: `exc_aux`, `exc_fondo`, `exc_izq`, `exc_der`, `muro_aux`, `pantalla`, `zapata`, `solado_talon`, `solado_dentellon`, `solado_puntera`. Los códigos se conservan en minúsculas. Los nombres de los subensamblajes generados se prefijan con el identificador del muro para evitar colisiones (por ejemplo, `M01-exc_aux`), sin cambiar los códigos. El complemento trabaja sobre una copia del DWG, replica los componentes nativos y reconstruye sus conexiones en los vértices geométricos requeridos; valida sus códigos, parámetros y geometría. No modifica el maestro original. Si `bk=dk=0`, crea ocho componentes: fondo recto y solado continuo (`solado_talon`); no crea los dos componentes redundantes. No se usa un DWG por muro.
+
+Hipótesis en `src/muros/civil3d.py`: trasdós +3.30 m, coronación nominal a rasante, sardinel 0.15 x 0.15 m no estructural, solado 0.10 m sin sobreancho (también bajo el dentellón), sobreancho de excavación general 0.50 m por lado, taludes exteriores y de dentellón 1:1, dentellón alineado con el trasdós. El relleno sobre puntera de 0.50 m se registra en el manifiesto para una etapa posterior; este módulo no modela aún la rasante final, el relleno ni el corredor. Los taludes exteriores deben tener asignada `terreno natural` como objetivo en el corredor de destino. Los volúmenes de movimiento de tierras se obtendrán posteriormente con la topografía, no con el DWG de ensamblajes. El talud de excavación es una hipótesis de cubicación, no una verificación de estabilidad temporal.
+
+```powershell
+uv sync
+uv run civil3d --dry-run
+uv run civil3d --wall M01
+uv run civil3d
+```
+
+`--dry-run` solo valida el CSV y crea el manifiesto geométrico, sin ejecutar Autodesk. `--wall` acepta cualquier identificador presente en el CSV. `--csv` y `--template` permiten usar rutas alternativas; `--margin` modifica la holgura de la cuadrícula. Si el arranque automático no funciona, use `uv run civil3d --wall M01 --manual`, abra **trabajo.dwg** en la ruta temporal que muestra la consola (también `working_dwg` en el JSON) en Civil 3D 2026 y ejecute `SCRIPT` seleccionando `generar.scr`, o cargue la DLL mediante `NETLOAD` y ejecute `MUROSASSEMBLIES` introduciendo la ruta del JSON. No ejecute el comando en el dibujo de trabajo topográfico; el complemento verifica la ruta y lo rechaza. Autorice el complemento en la instalación de Autodesk conforme a sus políticas de seguridad; no desactive globalmente SECURELOAD. `--acad-dir` y `--profile` permiten seleccionar la instalación y perfil de Civil 3D; `--timeout` ajusta el tiempo máximo de espera del lanzador.
+
+Cada ejecución crea `output/civil3d/<fecha>/assemblies.json`. Una ejecución nativa también genera `build.log`, `plugin/`, `generar.scr`, `resultado.json` y, únicamente al completarse, `assemblies.dwg`. Los ensamblajes se nombran como el CSV y se organizan en `ceil(sqrt(N))` columnas y `ceil(N/columnas)` filas, con separación calculada de sus envolventes, incluyendo cotas y un MTEXT por muro. Las cotas son entidades RotatedDimension no asociativas creadas desde los vértices nativos de los subensamblajes después de su parametrización y verificadas contra el valor esperado. Se colocan en `COTAS_ASSEMBLY` con estilo independiente `MUROS_ASSEMBLY` (dos decimales, metros, texto 0.10 m); si se modifica el ensamblaje después de generarlo, se deben regenerar las cotas. Las mediciones efectivas se registran en `resultado.json`. La copia `trabajo.dwg` se crea fuera de output, en el directorio temporal del sistema. Si Civil 3D la conserva abierta o bloqueada, no se borra automáticamente: puede eliminarse después de cerrar ese dibujo. Abra `assemblies.dwg` para trabajar sobre el resultado publicado. Se eliminan el maestro y las anotaciones originales solo de la copia de trabajo; si se detecta otra geometría original no reconocida, se aborta sin publicar el DWG. Los estilos de la plantilla se conservan. Si se detecta un error, consultar `resultado.json`, `build.log` y la consola F2. No se cierra Civil 3D automáticamente. Para transferir los ensamblajes al DWG topográfico, usar la herramienta de importación de ensamblajes o una paleta de herramientas de Civil 3D, no el portapapeles genérico de AutoCAD sin comprobar las conexiones.
+
+El manifiesto usa esquema 3. Las cotas se omiten cuando su longitud es cero; en muros sin dentellón la profundidad general es también la máxima, por lo que no se duplica. Las profundidades están referidas a la rasante nominal y no al terreno natural real.
+
+Pruebas geométricas sin Autodesk: `$env:PYTHONPATH = "src"; uv run python -m unittest discover -s tests -v`. La compilación contra las bibliotecas de Autodesk y el comportamiento nativo de la copia de subensamblajes deben verificarse localmente primero con M01 y después con un caso sin dentellón. La lectura geométrica no es una prueba de ejecución de Civil 3D.
+
+Referencias API Autodesk 2026: [CopySubassembly (origen)](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-API/files/html/15072f16-f392-d4f9-f854-60c73fc24e65.htm), [CopySubassembly (punto)](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-API/files/html/18d919f2-429e-75ba-f684-ae701e4b7969.htm) y [LinkMulti](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-Subassembly-Ref/files/GUID-46ABB0A2-0755-4E85-B4D9-A77A3CB4B9C0.htm).
+
+### Compatibilidad .NET (1.1.1)
+
+Civil 3D 2026.2.2 y AutoCAD 2026.1.2 migraron a .NET 10. El complemento usa `net10.0-windows` por defecto; requiere SDK .NET 10. Para una instalación anterior de Civil 3D 2026 que aún usa .NET 8, indique `--framework net8.0-windows`. No mezcle DLL de diferentes actualizaciones de Autodesk. `AecBaseMgd.dll` se busca primero en ACA, raíz y C3D; puede indicarse explícitamente con `--aec-base` si es necesario. Los errores del compilador se imprimen sin duplicados y el registro completo permanece en build.log.
+
+[Compatibilidad de AutoCAD](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Customization/files/GUID-A6C680F2-DE2E-418A-A182-E4884073338A.htm) · [Compatibilidad de Civil 3D](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-DevGuide/files/GUID-A31588E9-2A5F-4BF1-878D-DBE2564E2A99.htm).

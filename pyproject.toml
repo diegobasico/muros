@@ -1,6 +1,6 @@
 [project]
 name = "muros"
-version = "1.0.0"
+version = "1.1.2"
 description = "Optimización de muros de contención"
 readme = "README.md"
 authors = [{ name = "diego", email = "diego.ugaz13@gmail.com" }]
@@ -13,6 +13,7 @@ batch-optimize = "muros.batch:cli"
 mathcad = "muros.mathcad_run:cli"
 model = "muros.model:cli"
 revit = "muros.revit_run:cli"
+civil3d = "muros.civil3d:cli"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
