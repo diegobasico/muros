@@ -5,12 +5,13 @@
     <Nullable>enable</Nullable>
     <AcadDir Condition="'$(AcadDir)' == ''">C:\Program Files\Autodesk\AutoCAD 2026</AcadDir>
     <PlatformTarget>x64</PlatformTarget>
+    <DefineConstants Condition="'$(MurosHeadless)' == 'true'">$(DefineConstants);MUROS_HEADLESS</DefineConstants>
     <AecBasePath Condition="'$(AecBasePath)' == '' and Exists('$(AcadDir)\ACA\AecBaseMgd.dll')">$(AcadDir)\ACA\AecBaseMgd.dll</AecBasePath>
     <AecBasePath Condition="'$(AecBasePath)' == '' and Exists('$(AcadDir)\AecBaseMgd.dll')">$(AcadDir)\AecBaseMgd.dll</AecBasePath>
     <AecBasePath Condition="'$(AecBasePath)' == '' and Exists('$(AcadDir)\C3D\AecBaseMgd.dll')">$(AcadDir)\C3D\AecBaseMgd.dll</AecBasePath>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="AcMgd"><HintPath>$(AcadDir)\AcMgd.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="AcMgd" Condition="'$(MurosHeadless)' != 'true'"><HintPath>$(AcadDir)\AcMgd.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="AcDbMgd"><HintPath>$(AcadDir)\AcDbMgd.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="AcCoreMgd"><HintPath>$(AcadDir)\AcCoreMgd.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="AeccDbMgd"><HintPath>$(AcadDir)\C3D\AeccDbMgd.dll</HintPath><Private>false</Private></Reference>

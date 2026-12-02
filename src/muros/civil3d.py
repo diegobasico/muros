@@ -248,6 +248,72 @@ def prepare_work_copy(template, job, data):
     return work
 
 
+def trusted_project_path(root=ROOT):
+    """AutoCAD recursive TRUSTEDPATHS entry; never change security settings here."""
+    return str(root.resolve()).rstrip('\\/') + r'\...'
+
+
+def core_command(acad, work, script, profile, language):
+    """Initialize the Civil vertical before loading the drawing/plugin."""
+    exe=acad/'accoreconsole.exe'
+    aec=next((p for p in (acad/'AecBase.dbx',acad/'ACA'/'AecBase.dbx',acad/'C3D'/'AecBase.dbx') if p.is_file()),None)
+    core=acad/'AcCoreMgd.dll'
+    if aec is None: raise ValueError(f'AecBase.dbx no encontrada en {acad}.')
+    for p in (exe,core):
+        if not p.is_file(): raise ValueError(f'No se encontró {p}')
+    return [str(exe),'/i',str(work),'/loadmodule',str(aec),'/p',profile,
+            '/product','C3D','/l',language,'/loadmodule',str(core),'/s',str(script)]
+
+
+def script_text(dll, job, headless):
+    lines=['(progn (princ \"\\nTRUSTEDPATHS: \") (princ (getvar \"TRUSTEDPATHS\")) (princ \"\\nSECURELOAD: \") (princ (getvar \"SECURELOAD\")) (princ))'] if headless else []
+    lines.extend(['_.NETLOAD',f'"{dll}"','MUROSASSEMBLIES',str(job)])
+    if headless:
+        # SaveAs is performed by the validated C# command. Never QSAVE the work copy.
+        # QUIT may prompt only if the current document remains modified.
+        lines.append('(if (/= (getvar "DBMOD") 0) (command "_.QUIT" "_N") (command "_.QUIT"))')
+    return '\n'.join(lines)+'\n'
+
+
+def console_text(path):
+    raw=path.read_bytes()
+    if raw.startswith((b'\xff\xfe',b'\xfe\xff')): return raw.decode('utf-16',errors='replace')
+    if b'\x00' in raw[:200]: return raw.decode('utf-16-le',errors='replace')
+    return raw.decode('utf-8-sig',errors='replace')
+
+
+def check_result(out, data):
+    status=out/'resultado.json'; dest=out/'assemblies.dwg'
+    if not status.is_file(): raise ValueError('Civil 3D no produjo resultado.json.')
+    result=json.loads(status.read_text(encoding='utf-8-sig'))
+    if not result.get('ok'): raise ValueError(result.get('error','Civil 3D no confirmó el DWG.'))
+    if not dest.is_file() or dest.stat().st_size==0:
+        raise ValueError('Civil 3D confirmó la operación, pero no existe un DWG válido para publicar.')
+    expected=[w['name'] for w in data['walls']]
+    actual=[a.get('name') for a in result.get('assemblies',[])]
+    if actual!=expected: raise ValueError(f'Ensamblajes confirmados {actual}; esperados {expected}.')
+    return result
+
+
+def run_headless(cmd, out, work, data, timeout):
+    log_path=out/'coreconsole.log'
+    print(f'Core Console sin interfaz; registro: {log_path}',flush=True)
+    try:
+        with log_path.open('wb') as log:
+            result=subprocess.run(cmd,cwd=str(out),stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
+                timeout=timeout,check=False,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        if result.returncode: raise ValueError(f'Core Console terminó con código {result.returncode}.')
+        confirmed=check_result(out,data)
+    except (subprocess.TimeoutExpired,ValueError,OSError) as exc:
+        tail='\n'.join(console_text(log_path).splitlines()[-35:]) if log_path.exists() else ''
+        raise ValueError(f'{exc}\nRegistro: {log_path}\nSi NETLOAD fue rechazado, autorice el repositorio en TRUSTEDPATHS del perfil Civil 3D (consulte README).\n{tail}') from exc
+    # Core Console has exited; it cannot hold the drawing open anymore.
+    shutil.rmtree(work.parent,ignore_errors=True)
+    if work.parent.exists(): print(f'No se pudo limpiar la carpeta temporal: {work.parent}')
+    print(f'DWG: {out / "assemblies.dwg"}')
+    return confirmed
+
+
 def cli():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--csv',type=Path,default=CSV)
@@ -260,6 +326,8 @@ def cli():
                     help='Runtime del producto Autodesk instalado; .NET 10 para Civil 3D 2026.2.2 o posterior.')
     ap.add_argument('--aec-base',type=Path,help='Ruta alternativa a AecBaseMgd.dll de la misma instalación.')
     ap.add_argument('--profile',default='<<C3D_Metric>>')
+    ap.add_argument('--language',default='en-US',help='Idioma del producto para Core Console.')
+    ap.add_argument('--gui',action='store_true',help='Usar Civil 3D gráfico en vez de Core Console.')
     ap.add_argument('--timeout',type=int,default=300)
     ap.add_argument('--manual',action='store_true',help='Compila y prepara el DWG de trabajo y SCR; no inicia Civil 3D.')
     args=ap.parse_args()
@@ -273,14 +341,17 @@ def cli():
         print(f'{len(data["walls"])} geometrías validadas; cuadrícula {data["layout"]["columns"]} x {data["layout"]["rows"]}: {job}',flush=True)
         if args.dry_run: return 0
         if os.name!='nt': raise ValueError('La generación DWG requiere Windows y Civil 3D 2026.')
-        acad=args.acad_dir.resolve(); exe=acad/'acad.exe'
+        if args.timeout<=0: raise ValueError('--timeout debe ser positivo.')
+        headless=not (args.gui or args.manual)
+        acad=args.acad_dir.resolve(); exe=acad/('accoreconsole.exe' if headless else 'acad.exe')
         if not exe.is_file(): raise ValueError(f'No se encontró {exe}')
         if not shutil.which('dotnet'): raise ValueError('Instale el SDK .NET compatible con '+args.framework)
         dll_dir=out/'plugin'
         aec=resolve_aec_base(acad,args.aec_base)
         print(f'Framework: {args.framework}; AecBaseMgd: {aec}',flush=True)
         cmd=['dotnet','build',str(ROOT/'src/civil3d/Muros.Civil3D.csproj'),'-c','Release','-o',str(dll_dir),
-             f'-p:AcadDir={acad}',f'-p:AecBasePath={aec}',f'-p:TargetFramework={args.framework}']
+             f'-p:AcadDir={acad}',f'-p:AecBasePath={aec}',f'-p:TargetFramework={args.framework}',
+             f'-p:MurosHeadless={str(headless).lower()}']
         build_log=out/'build.log'
         with build_log.open('w',encoding='utf-8') as log:
             result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=False)
@@ -288,12 +359,21 @@ def cli():
             raise ValueError(f'Compilación fallida ({result.returncode}). Registro: {build_log}\n'+compiler_errors(build_log))
         dll=dll_dir/'Muros.Civil3D.dll'
         if not dll.is_file(): raise ValueError('No se generó la DLL; revisar build.log.')
+        print(f'TRUSTEDPATHS requerido (configuración única): {trusted_project_path()}',flush=True)
+        data['engine']='coreconsole' if headless else 'gui'
+        data['plugin_dll']=str(dll)
+        data['trusted_project_path']=trusted_project_path()
         work=prepare_work_copy(template,job,data)
         script=out/'generar.scr'
-        script.write_text(f'_.NETLOAD\n"{dll}"\nMUROSASSEMBLIES\n{job}\n',encoding='utf-8')
+        script.write_text(script_text(dll,job,headless),encoding='utf-8')
         print(f'Dibujo de trabajo: {work}\nScript: {script}',flush=True)
         if args.manual:
             print(f'Abra {work} en Civil 3D y ejecute SCRIPT con {script} (o NETLOAD y MUROSASSEMBLIES).'); return 0
+        if headless:
+            cmd=core_command(acad,work,script,args.profile,args.language)
+            (out/'launch.json').write_text(json.dumps(cmd,indent=2,ensure_ascii=False),encoding='utf-8')
+            run_headless(cmd,out,work,data,args.timeout)
+            return 0
         subprocess.Popen([str(exe),str(work),'/product','C3D','/p',args.profile,'/b',str(script)],cwd=str(out))
         status=out/'resultado.json'; end=time.monotonic()+args.timeout
         while time.monotonic()<end:

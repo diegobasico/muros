@@ -1,5 +1,12 @@
 # Cambios
 
+## 1.1.3
+
+- Core Console por defecto, inicialización Civil 3D y compilación sin referencia directa a AcMgd.dll; `--gui` mantiene el modo gráfico y `--manual` permite depurar manualmente.
+- Conserva la ruta de compilación por ejecución de 1.1.2. README documenta autorización recursiva única de la raíz del proyecto mediante TRUSTEDPATHS, sin cambios automáticos de seguridad. Core Console registra los valores efectivos antes de NETLOAD.
+- Registro de Core Console, argumentos de lanzamiento, tiempo máximo, comprobación del resultado y limpieza del temporal tras salida correcta; conserva el temporal ante errores.
+- Sin cambios a geometría, cotas, plantilla ni optimizador. Ejecución y compilación headless pendientes de prueba nativa en Civil 3D.
+
 ## 1.1.2
 
 - Cotas nativas AutoCAD en `COTAS_ASSEMBLY`, estilo `MUROS_ASSEMBLY`, 0.10 m de texto, metros con dos decimales. Se leen vértices generados y se comprueba `Measurement` contra el manifiesto; no se sobrescriben los valores.

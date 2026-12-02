@@ -10,7 +10,11 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CAssembly = Autodesk.Civil.DatabaseServices.Assembly;
 using CPoint = Autodesk.Civil.DatabaseServices.Point;
+#if MUROS_HEADLESS
+using AcApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
+#else
 using AcApp = Autodesk.AutoCAD.ApplicationServices.Application;
+#endif
 using AcEntity = Autodesk.AutoCAD.DatabaseServices.Entity;
 
 [assembly: CommandClass(typeof(Muros.Civil3D.Commands))]

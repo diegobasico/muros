@@ -6,7 +6,9 @@ import shutil
 from pathlib import Path
 import tempfile
 import unittest
-from muros.civil3d import GEOM, build_wall, layout, manifest, area, resolve_aec_base, compiler_errors, prepare_work_copy
+from unittest.mock import patch
+import subprocess
+from muros.civil3d import GEOM, build_wall, layout, manifest, area, resolve_aec_base, compiler_errors, prepare_work_copy, trusted_project_path, core_command, script_text, console_text, check_result, run_headless
 
 KEY = dict(zip(GEOM, (2.2,.4,1.5,.3,.3,.4,.3,.6,2.2)))
 NO_KEY = dict(zip(GEOM, (4.5,.65,2.65,.45,.45,.45,0,0,3.75)))
@@ -126,5 +128,69 @@ class BuildTests(unittest.TestCase):
             log.write_text('warning MSB3277: conflict\n'+err+'\n'+err,encoding='utf-8')
             self.assertEqual(compiler_errors(log),err)
 
+
+
+class HeadlessTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name); self.out=self.root/'output'; self.out.mkdir()
+        self.work=self.root/'muros-civil3d-test'/'trabajo.dwg'; self.work.parent.mkdir(); self.work.touch()
+        self.data={'walls':[{'name':'M01'}]}
+
+    def confirm(self):
+        (self.out/'resultado.json').write_text(json.dumps({'ok':True,'assemblies':[{'name':'M01'}]}))
+        (self.out/'assemblies.dwg').write_bytes(b'AC1032')
+
+    def test_trusted_project_path(self):
+        self.assertEqual(trusted_project_path(self.root),str(self.root.resolve())+r'\...')
+        self.assertTrue(trusted_project_path(self.root).endswith(r'\...'))
+
+    def test_core_command(self):
+        acad=self.root/'AutoCAD 2026'; acad.mkdir(); (acad/'ACA').mkdir()
+        for p in (acad/'accoreconsole.exe',acad/'AcCoreMgd.dll',acad/'ACA'/'AecBase.dbx'): p.touch()
+        script=self.out/'generar.scr'
+        cmd=core_command(acad,self.work,script,'<<C3D_Metric>>','en-US')
+        self.assertEqual(cmd[0],str(acad/'accoreconsole.exe')); self.assertEqual(cmd.count('/loadmodule'),2)
+        self.assertIn(str(acad/'ACA'/'AecBase.dbx'),cmd); self.assertIn('C3D',cmd)
+        self.assertEqual(cmd[-2:],['/s',str(script)])
+        (acad/'ACA'/'AecBase.dbx').unlink()
+        with self.assertRaises(ValueError): core_command(acad,self.work,script,'p','en-US')
+
+    def test_scripts_preserve_security(self):
+        for headless in (False,True):
+            text=script_text(self.root/'trusted path'/'Muros.dll',self.out/'assemblies.json',headless)
+            self.assertNotIn('setvar',text.lower()); self.assertNotIn('QSAVE',text)
+            self.assertEqual('(getvar "TRUSTEDPATHS")' in text,headless)
+            self.assertEqual('_.QUIT' in text,headless); self.assertTrue(text.endswith('\n'))
+            self.assertIn('MUROSASSEMBLIES',text)
+
+    def test_console_encoding(self):
+        log=self.out/'log'; log.write_bytes('NETLOAD rechazado'.encode('utf-16-le'))
+        self.assertEqual(console_text(log),'NETLOAD rechazado')
+        log.write_text('error',encoding='utf-8'); self.assertEqual(console_text(log),'error')
+
+    def test_result_validation(self):
+        with self.assertRaises(ValueError): check_result(self.out,self.data)
+        self.confirm(); self.assertTrue(check_result(self.out,self.data)['ok'])
+        with self.assertRaises(ValueError): check_result(self.out,{'walls':[{'name':'M02'}]})
+        (self.out/'assemblies.dwg').unlink()
+        with self.assertRaises(ValueError): check_result(self.out,self.data)
+
+    def test_success_cleans_temp(self):
+        self.confirm()
+        with patch('muros.civil3d.subprocess.run',return_value=subprocess.CompletedProcess(['core'],0)) as run:
+            run_headless(['core'],self.out,self.work,self.data,30)
+            self.assertEqual(run.call_args.kwargs['stdin'],subprocess.DEVNULL)
+        self.assertFalse(self.work.parent.exists()); self.assertTrue((self.out/'assemblies.dwg').exists())
+
+    def test_nonzero_keeps_temp(self):
+        with patch('muros.civil3d.subprocess.run',return_value=subprocess.CompletedProcess(['core'],1)):
+            with self.assertRaisesRegex(ValueError,'código 1'): run_headless(['core'],self.out,self.work,self.data,30)
+        self.assertTrue(self.work.exists()); self.assertTrue((self.out/'coreconsole.log').exists())
+
+    def test_timeout_keeps_temp(self):
+        with patch('muros.civil3d.subprocess.run',side_effect=subprocess.TimeoutExpired(['core'],30)):
+            with self.assertRaisesRegex(ValueError,'timed out'): run_headless(['core'],self.out,self.work,self.data,30)
+        self.assertTrue(self.work.exists())
 
 if __name__=='__main__': unittest.main()
