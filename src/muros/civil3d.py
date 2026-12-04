@@ -21,6 +21,8 @@ CSV = ROOT / 'output/optimizer/resumen_DE.csv'
 TEMPLATE = ROOT / 'templates/civil3d/plantilla.dwg'
 GEOM = ('Hp', 'bp', 'bh', 'bf1', 'bf2', 't', 'bk', 'dk', 'B')
 OFFSET, SOLADO, HOLGURA, SARDINEL, PUNTERA = 3.30, .10, .50, .15, .50
+PLATAFORMA_IZQ = 3.30
+TALUD_PROY_HV = 2.0  # Solo envolvente nominal; la pendiente nativa se conserva del DWG.
 MASTER = 'muro'
 STYLE = 'Muros'
 
@@ -85,6 +87,23 @@ def build_wall(name, g):
         rect('solado_puntera',x+k,x+f+p,bottom)
     else:
         rect('solado_talon',x-b,x+f+p,bottom)
+    # Superficie superior: plataforma horizontal, transición dentro del concreto y puntera.
+    # La cara exterior de la pantalla puede ser trapezoidal (trasdós vertical).
+    if h <= PUNTERA:
+        raise ValueError(f'{name}: altura de pantalla debe superar el relleno sobre puntera')
+    wc=f+(ft-f)*PUNTERA/h
+    a=(-PLATAFORMA_IZQ,0); btop=(x,0); c=(x+wc,z+PUNTERA); end=(x+f+p,z+PUNTERA)
+    if end[0]-c[0] <= 1e-8:
+        raise ValueError(f'{name}: ancho de relleno sobre puntera no positivo')
+    add('proy_izq',[(0,0),a],'proy')
+    add('proy_der',[(0,0),btop],'proy')
+    add('relleno_ref',[btop,c],'relleno_ref',parent='proy_der')
+    add('proy_puntera',[c,end],'proy',parent='relleno_ref')
+    add('proy_talud_izq',[a,(a[0]-3*TALUD_PROY_HV,a[1]+3)],'proy',parent='proy_izq',side='Left')
+    add('proy_talud_der',[end,(end[0]+3*TALUD_PROY_HV,end[1]+3)],'proy',parent='proy_puntera',side='Right')
+    # Polígono exacto de pantalla por debajo de la referencia inclinada.
+    # Es una corrección de control, válida solo si todo este sólido ocupa el relleno bruto.
+    buried_screen=area([(x,z),(x+f,z),c,btop,(x,z)])
     A=sum(area(v['points']) for v in parts if v['shape']=='concreto')
     expected=h*(f+ft)/2+B*t+k*d+SARDINEL**2
     S=sum(area(v['points']) for v in parts if v['shape']=='solado')
@@ -92,6 +111,9 @@ def build_wall(name, g):
         raise ValueError(f'{name}: área incoherente')
     wall=dict(name=name,dimensions=g,parts=parts,area_concreto=clean(A),area_solado=clean(S),
               area_dentellon_exc=clean(d*(k+d)),prof_max=clean(-D+d),
+              relleno_control=dict(ancho_puntera=clean(end[0]-c[0]),espesor_pantalla_c=clean(wc),
+                  area_pantalla_bajo_ref=clean(buried_screen),area_solidos_bajo_ref=clean(B*t+k*d+buried_screen+S),
+                  requiere_verificar_interseccion_con_relleno=True),
               fondo=[clean(left),clean(right),clean(D)])
     wall['annotations']=dimension_plan(wall)
     return wall
@@ -150,6 +172,11 @@ def dimension_plan(wall):
     add('t','y',Z(end,z),Z(end,bottom),xmax+.55,t)
     sol=('solado_talon',(start,bottom)); sol_b=('solado_talon',(start,D))
     add('solado','y',sol,sol_b,xmax+1.10,SOLADO)
+    # Nuevas cotas de comprobación, sobre referencias nativas y sin duplicar el ancho derecho de plataforma.
+    a=('proy_izq',(-PLATAFORMA_IZQ,0)); c=tuple(parts['relleno_ref'][-1]); end=tuple(parts['proy_puntera'][-1])
+    add('plataforma_izq','x',a,origin,ymax+1.05,PLATAFORMA_IZQ)
+    add('relleno_puntera','y',Z(x+f+p,z),('proy_puntera',end),xmax+2.20,PUNTERA)
+    add('ancho_relleno_puntera','x',('relleno_ref',c),('proy_puntera',end),ymax+1.55,end[0]-c[0])
     return dims
 
 
@@ -202,9 +229,9 @@ def manifest(csv_path=CSV, only=None, margin=3.0):
         except (ValueError,TypeError) as e:
             raise ValueError(f'CSV línea {line}/{name}: {e}') from e
         if only is None or name.casefold()==only.casefold(): walls.append(w)
-    return dict(schema=3,units='m',master=MASTER,style=STYLE,source_sha256=hashlib.sha256(raw).hexdigest(),
+    return dict(schema=4,units='m',master=MASTER,style=STYLE,source_sha256=hashlib.sha256(raw).hexdigest(),
                 walls=walls,layout=layout(walls,margin),assumptions=dict(offset=OFFSET,solado=SOLADO,
-                holgura=HOLGURA,sardinel=SARDINEL,relleno_puntera=PUNTERA,talud_HV=1))
+                holgura=HOLGURA,sardinel=SARDINEL,relleno_puntera=PUNTERA,plataforma_izq=PLATAFORMA_IZQ,pendiente_transversal=0,talud_HV=1,talud_proy_HV=TALUD_PROY_HV,talud_proy_fuente="plantilla.dwg"))
 
 
 def resolve_aec_base(acad, override=None):

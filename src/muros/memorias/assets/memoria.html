@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Memoria de cálculo · {{ muro }}</title>
+<style>{% include 'estilo.css' %}</style></head><body>
+{% macro clase_estado(celda) -%}
+    {%- set s = (celda|string).strip().lower() -%}
+    {%- if s == 'cumple' -%}estado-ok
+    {%- elif s == 'no cumple' -%}estado-bad
+    {%- endif -%}
+{%- endmacro %}
+{% macro tabla(t, titulo=true) %}
+{% if titulo %}<h3>{{ t.titulo }}</h3>{% endif %}
+<table><thead><tr>{% for col in t.columnas %}<th>{{ col }}</th>{% endfor %}</tr></thead><tbody>
+{% for fila in t.filas %}<tr>{% for celda in fila %}<td class="{{ clase_estado(celda) }}">{{ celda }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+{% endmacro %}
+<h1>Memoria de cálculo del muro {{ muro }}</h1>
+{% if demo %}<aside>DOCUMENTO DE PRUEBA · NO VÁLIDO PARA CONSTRUCCIÓN</aside>{% endif %}
+<h2>Datos generales y geometría</h2>
+<div class="metadata"><b>Proyecto</b><span>{{ proyecto.nombre }}</span><b>Ubicación</b><span>{{ proyecto.ubicacion }}</span></div>
+<h3>Sección transversal y sistema de referencia</h3>
+<p>El análisis de estabilidad se realiza por unidad de longitud. El origen se ubica en el borde inferior de la puntera, con el eje horizontal hacia el talón y el vertical hacia la coronación. El cortante corresponde a la longitud de paño indicada.</p>
+<div class="panel"><figure><img src="{{ figura }}" alt="Esquema de referencia de la sección transversal con dentellón"><figcaption>Esquema de referencia, no a escala. El nivel de agua ilustrado es simbólico.{% if not dentellon %} El muro analizado no presenta dentellón.{% endif %}</figcaption></figure>
+<div>{{ tabla(geometria, false) }}</div></div>
+<section class="page-break"><h2>Normativa y parámetros de diseño</h2>
+<h3>Referencias normativas</h3><ul>{% for n in normas %}<li>{{ n.nombre }}. {{ n.publicacion }}.</li>{% endfor %}</ul>
+<p>Para la caracterización del suelo de fundación se adoptaron los parámetros geotécnicos del estudio de suelos. Se distinguen las propiedades del terreno de apoyo de las correspondientes al material de relleno y las condiciones de interfaz consideradas en el análisis.</p>
+{{ tabla(fundacion) }}{{ tabla(relleno) }}</section>
+<section class="page-break"><h2>Hipótesis consideradas y formulación general</h2>
+<p>El análisis de estabilidad se efectuó por unidad de longitud de muro, con los parámetros geotécnicos adoptados del estudio de suelos. Se consideraron las acciones permanentes, de tránsito, hidráulicas y sísmicas. Las relaciones siguientes sintetizan el procedimiento empleado; las acciones y resistencias se evaluaron para cada combinación.</p>
+{% for g in grupos %}<div class="grupo-formula"><h3>{{ g.titulo }}</h3><p>{{ g.descripcion }}</p>
+<div class="formula-grid">{% for formula in g.formulas_svg %}<figure class="formula-figure"><img src="{{ formula }}" alt="Formulación de {{ g.titulo }}"></figure>{% endfor %}</div></div>{% endfor %}</section>
+{% for s in secciones %}<section class="page-break"><h2>{{ s.titulo }}</h2>
+{% for t in s.tablas %}{{ tabla(t) }}{% endfor %}
+{% if loop.index == 2 %}<p>El menor factor de seguridad al deslizamiento fue {{ '%.3f'|format(resumen.fsd[5]) }} ({{ resumen.fsd[0] }}); para el volteo, se obtuvo {{ '%.3f'|format(resumen.fsv[7]) }} ({{ resumen.fsv[0] }}). La evaluación de cada condición se efectuó respecto de los límites indicados.</p>{% endif %}
+{% if loop.index == 3 %}<p>La mayor presión de contacto obtenida fue {{ '%.3f'|format(resumen.presion[4]) }} kgf/cm² ({{ resumen.presion[0] }}), respecto de una presión admisible de {{ '%.2f'|format(v.qadm) }} kgf/cm². El asentamiento máximo calculado fue {{ '%.3f'|format(resumen.asentamiento[6]) }} mm, respecto de un límite de {{ '%.2f'|format(v.sadm*10) }} mm.</p>{% endif %}
+{% if loop.index == 4 %}<p>La mayor relación demanda/capacidad por cortante correspondió al elemento {{ resumen.cortante[0]|lower }}, con un valor de {{ '%.3f'|format(resumen.cortante[4]) }}.</p>{% endif %}{% if s.get("alerta") %}<aside>La excentricidad mayorada supera el límite de contacto completo; se requiere revisar la distribución de presiones adoptada para la comprobación del talón.</aside>{% endif %}</section>{% endfor %}
+</body></html>

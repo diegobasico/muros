@@ -23,7 +23,7 @@ namespace Muros.Civil3D;
 public class Commands
 {
     const double Tol = 1e-5;
-    static readonly string[] Parts = {"exc_aux", "exc_fondo", "exc_izq", "exc_der", "muro_aux", "pantalla", "zapata", "solado_talon", "solado_dentellon", "solado_puntera"};
+    static readonly string[] Parts = {"exc_aux", "exc_fondo", "exc_izq", "exc_der", "muro_aux", "pantalla", "zapata", "solado_talon", "solado_dentellon", "solado_puntera", "proy_izq", "proy_der", "relleno_ref", "proy_puntera", "proy_talud_izq", "proy_talud_der"};
     static string Norm(string? s) => Regex.Replace(s ?? "", "[^a-zA-Z0-9]", "").ToLowerInvariant();
     static string Prop(object o,string name) => o.GetType().GetProperty(name)?.GetValue(o)?.ToString() ?? "";
     static string Resource(Subassembly s,string x) { try { return s.GetResourceString(x); } catch { return ""; } }
@@ -87,20 +87,23 @@ public class Commands
         foreach(var p in pts) Hook(s,pts[0],p);
         CheckOrigin(s,pts[0]);
     }
-    static void ValidateSlope(Subassembly s,string side)
+    static double ValidateSlope(Subassembly s,string side,bool projected=false,bool validateSlopeValue=true)
     {
         if(s.Side.ToString()!=side) throw new InvalidOperationException(s.Name+": lado de talud incorrecto.");
         double slope=Find(s,s.ParamsDouble.Cast<ParamDouble>(),"Slope").Value;
-        if(!Close(slope,1)&&!Close(slope,100)) throw new InvalidOperationException(s.Name+": pendiente de corte no es +1:1.");
+        if(!double.IsFinite(slope)) throw new InvalidOperationException(s.Name+": pendiente no finita.");
+        if(validateSlopeValue && !Close(slope,1)&&!Close(slope,100)) throw new InvalidOperationException(s.Name+": pendiente de corte no es +1:1.");
         var p=Find(s,s.ParamsLong.Cast<ParamLong>(),"Add Link In","AddLinkIn","LinkIn","CutFill","CutOrFill");
         bool cut=false;
+        var accepted=projected?new[]{"cutandfill","cutfill","corteyrelleno","desmonteyterraplen"}:new[]{"cutonly","solocorte","solodesmonte"};
         for(uint i=0;i<p.EnumCount();i++) {
             string n="",d=""; int v=0;
             p.GetEnumData(i,ref n,ref d,ref v);
-            if(p.Value==v && new[]{n,d,Resource(s,n),Resource(s,d)}.Any(x=>new[]{"cutonly","solocorte","solodesmonte"}.Contains(Norm(x)))) cut=true;
+            if(p.Value==v && new[]{n,d,Resource(s,n),Resource(s,d)}.Any(x=>accepted.Contains(Norm(x)))) cut=true;
         }
-        if(!cut) throw new InvalidOperationException(s.Name+": Add Link In debe ser Cut Only.");
+        if(!cut) throw new InvalidOperationException(s.Name+": Add Link In debe ser "+(projected?"Cut and Fill.":"Cut Only."));
         // Omit Link is preserved, and the actual layout link is checked after Run.
+        return slope;
     }
     static void Status(string dir,object info)
     {
@@ -189,7 +192,7 @@ public class Commands
         var created=new List<object>();
         try {
             using var json=JsonDocument.Parse(File.ReadAllText(input)); var root=json.RootElement;
-            if(root.GetProperty("schema").GetInt32()!=3||S(root,"units")!="m") throw new InvalidOperationException("Manifest incompatible.");
+            if(root.GetProperty("schema").GetInt32()!=4||S(root,"units")!="m") throw new InvalidOperationException("Manifest incompatible.");
             string work=Path.GetFullPath(S(root,"working_dwg"));
             // Fail closed if invoked in the project drawing rather than the isolated temporary copy.
             if(Path.GetFileName(work)!="trabajo.dwg"||!Path.GetFileName(Path.GetDirectoryName(work)!).StartsWith("muros-civil3d-",StringComparison.Ordinal)||
@@ -206,11 +209,23 @@ public class Commands
                 var source=Ids(master).Select(id=>(Subassembly)tr.GetObject(id,OpenMode.ForRead)).ToDictionary(s=>s.Name,StringComparer.Ordinal);
                 if(!source.Keys.ToHashSet().SetEquals(Parts)) throw new InvalidOperationException("Subensamblajes de plantilla: "+string.Join(", ",source.Keys));
                 foreach(string id in Parts) {
-                    string link=id.EndsWith("_aux")?"aux":id.StartsWith("exc_")?"exc":id.StartsWith("solado_")?"solado":"muro";
+                    string link=id.EndsWith("_aux")?"aux":id.StartsWith("exc_")?"exc":id.StartsWith("solado_")?"solado":id.StartsWith("proy_")?"proy":id=="relleno_ref"?"relleno_ref":"muro";
                     string shape=link=="solado"?"solado":link=="muro"?"concreto":"";
                     ValidateCodes(source[id],id,link,shape);
-                    if(id=="exc_izq"||id=="exc_der") ValidateSlope(source[id],id=="exc_izq"?"Left":"Right"); else _=LinkCount(source[id]);
+                    if(id=="exc_izq"||id=="exc_der") ValidateSlope(source[id],id=="exc_izq"?"Left":"Right");
+                    else if(id.StartsWith("proy_talud_")) {
+                        var side=id.EndsWith("izq")?"Left":"Right";
+                        double slope=ValidateSlope(source[id],side,true,false);
+                        ed.WriteMessage($"\nPlantilla {id}: pendiente nativa {slope}; se conservará sin cambios.");
+                    } else _=LinkCount(source[id]);
                 }
+                // Validar la jerarquía nueva en el maestro antes de replicar.
+                var newHooks=new Dictionary<string,string>{{"relleno_ref","proy_der"},{"proy_puntera","relleno_ref"},{"proy_talud_izq","proy_izq"},{"proy_talud_der","proy_puntera"}};
+                foreach(var pair in newHooks) {
+                    if(source[pair.Key].SubassemblyHookTo!=source[pair.Value].ObjectId)
+                        throw new InvalidOperationException($"Plantilla: {pair.Key} debe conectarse a {pair.Value}.");
+                }
+                CheckOrigin(source["proy_izq"],new double[]{0,0}); CheckOrigin(source["proy_der"],new double[]{0,0});
                 var ms=(BlockTableRecord)tr.GetObject(SymbolUtilityServices.GetBlockModelSpaceId(db),OpenMode.ForWrite);
                 var originals=ms.Cast<ObjectId>().ToArray();
                 var dimensionStyle=PrepareDimensionStyle(db,tr);
@@ -221,6 +236,7 @@ public class Commands
                     var a=(CAssembly)tr.GetObject(civil.AssemblyCollection.Add(name,master.Type,loc,master.StyleId,master.CodeSetStyleId),OpenMode.ForWrite);
                     a.CodeSetStyleName=master.CodeSetStyleName;
                     var done=new Dictionary<string,(Subassembly sub,double[][] points)>();
+                    var projectedSlopes=new Dictionary<string,double>();
                     foreach(var part in wall.GetProperty("parts").EnumerateArray()) {
                         string id=S(part,"id"),code=S(part,"code"),shape=S(part,"shape"); var pts=ReadPoints(part.GetProperty("points"));
                         string? parent=NullableS(part,"parent"),side=NullableS(part,"side");
@@ -236,7 +252,20 @@ public class Commands
                         // Some Civil releases assign copy suffixes; codes are the stable identifiers, not global display names.
                         s.Name=name+"-"+id;
                         ValidateCodes(s,id,code,shape);
-                        if(side!=null) { ValidateSlope(s,side); s.Run(); CheckOrigin(s,pts[0]); if(s.Links.Count<1) throw new InvalidOperationException(id+": talud sin enlace en layout"); }
+                        if(side!=null) {
+                            bool projected=id.StartsWith("proy_talud_");
+                            // La plantilla es la fuente de verdad: no sobrescribir la pendiente proyectada.
+                            double slope=ValidateSlope(s,side,projected,!projected);
+                            if(projected && !Close(slope,ValidateSlope(source[id],side,true,false)))
+                                throw new InvalidOperationException(id+": la copia no conserva la pendiente de la plantilla.");
+                            s.Run(); CheckOrigin(s,pts[0]);
+                            if(projected) {
+                                double actual=ValidateSlope(s,side,true,false);
+                                if(!Close(actual,slope)) throw new InvalidOperationException(id+": la regeneración cambió la pendiente.");
+                                projectedSlopes[id]=actual;
+                            }
+                            if(s.Links.Count<1) throw new InvalidOperationException(id+": talud sin enlace en layout");
+                        }
                         else ConfigureMulti(s,pts,shape);
                         if(parent!=null && (s.SubassemblyHookTo!=done[parent].sub.ObjectId || s.PointIndexHookTo!=hook!.Index)) throw new InvalidOperationException(id+": conexión perdida.");
                         done.Add(id,(s,pts));
@@ -249,7 +278,7 @@ public class Commands
                     var text=new MText(); text.SetDatabaseDefaults(db); text.Contents=name; text.TextHeight=.35;
                     text.Attachment=Autodesk.AutoCAD.DatabaseServices.AttachmentPoint.MiddleCenter; text.Location=new Point3d(loc.X+label[0],loc.Y+label[1],0);
                     ms.AppendEntity(text); tr.AddNewlyCreatedDBObject(text,true);
-                    created.Add(new{name,subassemblies=done.Keys.ToArray(),dimensions,area_concreto=wall.GetProperty("area_concreto").GetDouble(),area_solado=wall.GetProperty("area_solado").GetDouble()});
+                    created.Add(new{name,subassemblies=done.Keys.ToArray(),dimensions,pendientes_proyectadas_nativas=projectedSlopes,area_concreto=wall.GetProperty("area_concreto").GetDouble(),area_solado=wall.GetProperty("area_solado").GetDouble(),relleno_control=wall.GetProperty("relleno_control")});
                 }
                 if(created.Count==0) throw new InvalidOperationException("Sin ensamblajes.");
                 // El maestro es una copia desechable. Suprimir también cotas y textos originales de la plantilla.

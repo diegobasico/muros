@@ -1,0 +1,23 @@
+[proyecto]
+nombre = "Camino vecinal LI-526 · San José de Moro – Alto Perú – Huaca Blanca Baja"
+ubicacion = "Pacanga, Chepén, La Libertad"
+
+[[normas]]
+nombre = "RNE — Norma Técnica E.030: Diseño Sismorresistente"
+publicacion = "R.M. N.º 183-2026-VIVIENDA (2026)"
+fuente = "https://www.gob.pe/institucion/vivienda"
+
+[[normas]]
+nombre = "RNE — Norma Técnica E.050: Suelos y Cimentaciones"
+publicacion = "R.M. N.º 406-2018-VIVIENDA (2018)"
+fuente = "https://www.gob.pe/institucion/vivienda/normas-legales/222983-406-2018-vivienda"
+
+[[normas]]
+nombre = "RNE — Norma Técnica E.060: Concreto Armado"
+publicacion = "D.S. N.º 010-2009-VIVIENDA (2009)"
+fuente = "https://www.gob.pe/institucion/vivienda/informes-publicaciones/2309793-reglamento-nacional-de-edificaciones-rne"
+
+[[normas]]
+nombre = "AASHTO — LRFD Bridge Design Specifications"
+publicacion = "10.ª edición (2024)"
+fuente = "https://store.transportation.org/Item/PublicationDetail?ID=5377"

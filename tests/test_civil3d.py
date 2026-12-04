@@ -23,12 +23,12 @@ class Civil3DTests(unittest.TestCase):
             for name in names: writer.writerow(dict(Muro=name,**g,volumen=volume if volume is not None else ''))
         return p
     def test_key_geometry(self):
-        w=build_wall('A',KEY); self.assertEqual(len(w['parts']),10)
+        w=build_wall('A',KEY); self.assertEqual(len(w['parts']),16)
         self.assertEqual(w['fondo'],[1.3,4.5,-2.7]); self.assertEqual(w['prof_max'],3.3)
         self.assertAlmostEqual(w['area_concreto'],1.7425); self.assertAlmostEqual(w['area_solado'],.22)
         self.assertAlmostEqual(w['area_dentellon_exc'],.54)
     def test_no_key_geometry(self):
-        w=build_wall('B',NO_KEY); self.assertEqual(len(w['parts']),8)
+        w=build_wall('B',NO_KEY); self.assertEqual(len(w['parts']),14)
         self.assertEqual(w['prof_max'],5.05)
         sol=[p for p in w['parts'] if p['shape']=='solado']; self.assertEqual(len(sol),1)
         self.assertAlmostEqual(area(sol[0]['points']),.375)
@@ -50,7 +50,7 @@ class Civil3DTests(unittest.TestCase):
         for geom in (KEY,NO_KEY,dict(KEY,bf2=.2)):
             w=build_wall('X',geom); parts={p['id']:p['points'] for p in w['parts']}
             annotations={a['id']:a for a in w['annotations']}
-            self.assertEqual(len(annotations),18 if geom['dk'] else 15)
+            self.assertEqual(len(annotations),21 if geom['dk'] else 18)
             for a in annotations.values():
                 i=0 if a['axis']=='x' else 1
                 for key in ('a','b'):
@@ -101,6 +101,34 @@ class Civil3DTests(unittest.TestCase):
         with self.assertRaises(ValueError): manifest(self.write_csv(['X'],volume=2.0))
     def test_trapezoid(self):
         w=build_wall('X',dict(KEY,bf2=.2)); self.assertAlmostEqual(w['area_concreto'],1.6325)
+    def test_projected_geometry(self):
+        for g in (KEY,NO_KEY,dict(KEY,bf2=.2),dict(KEY,bf2=.4)):
+            w=build_wall('X',g); parts={p['id']:p for p in w['parts']}
+            h=g['Hp']; wc=g['bf1']+(g['bf2']-g['bf1'])*.5/h
+            self.assertEqual(parts['proy_izq']['points'][-1],[-3.3,0])
+            self.assertEqual(parts['proy_der']['points'][-1],[3.3,0])
+            self.assertAlmostEqual(parts['relleno_ref']['points'][-1][0],3.3+wc)
+            self.assertAlmostEqual(parts['relleno_ref']['points'][-1][1],-h+.5)
+            self.assertAlmostEqual(parts['proy_puntera']['points'][-1][0],3.3+g['bf1']+g['bp'])
+            self.assertEqual(parts['proy_talud_izq']['side'],'Left')
+            self.assertEqual(parts['proy_talud_der']['side'],'Right')
+            self.assertAlmostEqual(w['relleno_control']['area_pantalla_bajo_ref'],.25*g['bf1']+.5*h*wc)
+            self.assertAlmostEqual(w['relleno_control']['area_solidos_bajo_ref'],g['B']*g['t']+g['bk']*g['dk']+g['B']*.1+.25*g['bf1']+.5*h*wc)
+            self.assertTrue(w['relleno_control']['requiere_verificar_interseccion_con_relleno'])
+        self.assertAlmostEqual(build_wall('M01',KEY)['relleno_control']['area_solidos_bajo_ref'],1.685)
+    def test_projected_slope_envelope(self):
+        w=build_wall('X',KEY)
+        for part in w['parts']:
+            if part['side'] is not None:
+                a,b=part['points']
+                expected=2 if part['id'].startswith('proy_') else 1
+                self.assertAlmostEqual(abs((b[0]-a[0])/(b[1]-a[1])),expected)
+        data=manifest(self.write_csv(['X']))
+        self.assertEqual(data['assumptions']['talud_HV'],1)
+        self.assertEqual(data['assumptions']['talud_proy_HV'],2)
+
+    def test_projected_invalid(self):
+        with self.assertRaises(ValueError): build_wall('X',dict(KEY,Hp=.4))
     def test_no_rows(self):
         with self.assertRaises(ValueError): manifest(self.write_csv([]))
 
