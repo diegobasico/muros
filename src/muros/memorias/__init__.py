@@ -10,6 +10,7 @@ from zipfile import BadZipFile
 from xml.etree.ElementTree import ParseError, fromstring, tostring
 
 import pymupdf
+from PIL import Image, ImageChops, ImageOps
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from weasyprint import HTML
@@ -30,6 +31,7 @@ ROOT = BASE.parents[2]
 ASSETS = BASE / "assets"
 PLANTILLAS = ROOT / "output" / "mathcad"
 SALIDA = ROOT / "output" / "memorias"
+SAP2000 = ROOT / "output" / "sap2000"
 
 # Variables de la plantilla agrupadas por unidad de presentación.
 CAMPOS = {
@@ -128,6 +130,73 @@ def preparar_grupos_formula(dentellon: bool):
     return [{**g, "formulas_svg": [imagenes[r"\\[2pt]".join(g["formulas"])]]} for g in grupos]
 
 
+def recortar_captura_sap2000(imagen: Image.Image) -> Image.Image:
+    """Elimina marcos finos grises y márgenes blancos de las vistas de SAP2000."""
+    rgba = imagen.convert("RGBA")
+    base = Image.new("RGB", rgba.size, "white")
+    base.paste(rgba, mask=rgba.getchannel("A"))
+
+    def es_marco(linea: Image.Image) -> bool:
+        # Un marco es una línea casi íntegramente gris y no blanca.
+        # No se eliminan líneas de colores, como la escala de resultados.
+        r, g, b = linea.split()
+        maximo = ImageChops.lighter(ImageChops.lighter(r, g), b)
+        minimo = ImageChops.darker(ImageChops.darker(r, g), b)
+        neutro = ImageChops.subtract(maximo, minimo).point(
+            lambda p: 255 if p <= 15 else 0)
+        oscuro = maximo.point(lambda p: 255 if p < 240 else 0)
+        mascara = ImageChops.multiply(neutro, oscuro)
+        return mascara.histogram()[255] >= 0.98 * linea.width * linea.height
+
+    # Limitar la búsqueda a unos pocos píxeles externos.
+    limite = min(8, max(1, min(base.size) // 100))
+    for lado in ("arriba", "izquierda", "abajo", "derecha"):
+        for _ in range(limite):
+            w, h = base.size
+            if min(w, h) <= 2:
+                break
+            borde, interior = {
+                "arriba": ((0, 0, w, 1), (0, 1, w, h)),
+                "izquierda": ((0, 0, 1, h), (1, 0, w, h)),
+                "abajo": ((0, h-1, w, h), (0, 0, w, h-1)),
+                "derecha": ((w-1, 0, w, h), (0, 0, w-1, h)),
+            }[lado]
+            if not es_marco(base.crop(borde)):
+                break
+            base = base.crop(interior)
+
+    # Detectar contenido sobre fondo blanco sin confundir artefactos leves
+    # con el modelo. Se conserva el contorno completo de la leyenda.
+    r, g, b = base.split()
+    minimo = ImageChops.darker(ImageChops.darker(r, g), b)
+    contenido = minimo.point(lambda p: 255 if p < 235 else 0)
+    caja = contenido.getbbox()
+    if caja is None:
+        return base
+    margen = max(3, round(min(base.size) * 0.01))
+    return ImageOps.expand(base.crop(caja), border=margen, fill="white")
+
+
+def captura_sap2000(muro: str) -> str | None:
+    """Carga y recorta el PNG homónimo sin modificar el original."""
+    archivo = SAP2000 / f"{muro}.png"
+    try:
+        datos = archivo.read_bytes()
+        with Image.open(BytesIO(datos), formats=["PNG"]) as imagen:
+            imagen.load()
+            recortada = recortar_captura_sap2000(imagen)
+            buffer = BytesIO()
+            recortada.save(buffer, format="PNG", optimize=True)
+            datos = buffer.getvalue()
+    except FileNotFoundError:
+        print(f"WARNING: {muro}: no se encontró {archivo}; se generará la memoria sin captura de SAP2000.", flush=True)
+        return None
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        print(f"WARNING: {muro}: PNG no utilizable ({archivo}: {exc}); se generará la memoria sin captura de SAP2000.", flush=True)
+        return None
+    return "data:image/png;base64," + b64encode(datos).decode("ascii")
+
+
 def contexto(hoja, archivo, _datos, config, demo=False):
     v = {k: hoja.valor(k, u) for u, claves in CAMPOS.items() for k in claves.split()}
     if min(v["bk"], v["dk"]) < 0 or ((v["bk"] == 0) != (v["dk"] == 0)):
@@ -210,6 +279,7 @@ def contexto(hoja, archivo, _datos, config, demo=False):
         cortante=max(cortes, key=lambda r: r[4]))
     ctx["alerta_contacto"] = v["DCeU"] > 1
     ctx["figura"] = "data:image/svg+xml;base64," + b64encode((ASSETS / "seccion.svg").read_bytes()).decode()
+    ctx["captura_sap2000"] = None if demo else captura_sap2000(archivo.stem)
     return ctx
 
 
@@ -318,7 +388,10 @@ def cli(argv=None):
     parser.add_argument("--archivo", type=Path, help="Archivo individual recalculado, en cualquier carpeta")
     parser.add_argument("--muro", action="append", help="Identificador de muro; repetible")
     parser.add_argument("--demo", action="store_true", help="Solo prueba con la plantilla maestra; salida separada")
+    parser.add_argument("--mathcad", action="store_true", help="Imprime las hojas Mathcad y une los PDF nuevos con las memorias existentes.")
     args = parser.parse_args(argv)
+    if args.mathcad and (args.demo or args.archivo or args.muro):
+        parser.error("--mathcad consolida todos los muros; no se combina con --demo, --archivo ni --muro.")
     maestro = ROOT / "templates" / "mathcad" / "plantilla.mcdx"
     salida = (args.salida if not args.demo or args.salida != SALIDA else ROOT / "output" / "memorias_demo").resolve()
     archivos = [maestro] if args.demo else sorted(p for p in args.plantillas.iterdir() if p.is_file() and p.suffix.lower() == ".mcdx" and not p.name.startswith("~") and (not args.muro or p.stem in args.muro)) if args.plantillas.is_dir() else []
@@ -332,6 +405,19 @@ def cli(argv=None):
         parser.error(f"Muros no encontrados: {sorted(set(args.muro) - {p.stem for p in archivos})}")
     if not archivos:
         parser.error(f"No se encontraron archivos recalculados en {args.plantillas}. Ejecute uv run mathcad o indique --plantillas.")
+    if args.mathcad:
+        from ..mathcad_print import imprimir
+        from .entregable import consolidar
+        try:
+            print("Impresión de anexos Mathcad...", flush=True)
+            if imprimir(archivos) != 0:
+                print("Consolidación cancelada: no se imprimieron todas las hojas. "
+                      "No se utilizarán PDF de impresiones anteriores.")
+                return 1
+            return consolidar(archivos, salida)
+        except Exception as exc:
+            print(f"ERROR de consolidación: {exc}")
+            return 1
     try:
         verificar_dependencias_latex()
     except ValueError as exc:

@@ -5,7 +5,7 @@ Herramienta para la optimización geométrica, verificación geotécnica y model
 ## Requisitos e instalación
 
 - Windows, Python 3.13 o superior y [uv](https://docs.astral.sh/uv/).
-- Mathcad Prime 12 para el recálculo mediante COM.
+- Mathcad Prime 12 para el recálculo y la exportación PDF mediante COM. Activar **Microsoft Print to PDF** en Windows para `mathcad --print`.
 - SAP2000 v26 para importar, analizar y diseñar los modelos S2K.
 - Revit 2026 con Dynamo y motor CPython3 para el modelado de concreto y armaduras.
 - Civil 3D 2026 y .NET SDK 8 (x64) para el generador de ensamblajes.
@@ -31,6 +31,7 @@ muros/
 │   │   ├── batch.py           # Optimización por lotes
 │   │   ├── mathcad.py         # Generación de hojas MCDX
 │   │   ├── mathcad_run.py     # Recálculo COM y verificación
+│   │   ├── mathcad_print.py   # Exportación PDF nativa por COM
 │   │   ├── civil3d.py        # CSV, geometría y lanzamiento Civil 3D
 │   │   ├── movimiento_tierras.py # Exportación de reportes de cantidades
 │   │   ├── revit_run.py      # Apertura de la plantilla RVT
@@ -65,8 +66,11 @@ muros/
 | `uv run optimize` | Optimiza un muro individual según los parámetros de `optimizer.py`. |
 | `uv run batch-optimize` | Optimiza los muros de `batch.py` y genera las hojas MCDX. |
 | `uv run mathcad` | Recalcula y guarda las hojas, y contrasta sus factores de seguridad con Python. |
+| `uv run mathcad --print` | Exporta las hojas existentes de `output/mathcad/` a PDF nativo en `output/mathcad/print/`, sin guardar cambios en los MCDX. |
 | `uv run model` | Genera y verifica los modelos S2K a partir de las hojas Mathcad recalculadas. |
-| `uv run revit` | Abre la plantilla RVT mediante Windows. |
+| `uv run revit` | Abre el maestro predeterminado mediante Windows. |
+| `uv run revit --template` | Selecciona un maestro RVT en un diálogo de archivos. |
+| `uv run revit "ruta/al/maestro.rvt"` | Abre el RVT indicado. |
 | `uv run civil3d` | Genera un DWG con los ensamblajes nativos a partir del CSV y el maestro. |
 | `uv run movimiento-tierras` | Exporta las listas de corte y relleno existentes a dos CSV consolidados. |
 
@@ -82,6 +86,21 @@ uv run mathcad
 ```
 
 `batch-optimize` modifica las entradas de la plantilla MCDX y genera una hoja por muro factible. `mathcad` ejecuta el recálculo completo mediante COM, guarda las hojas y compara los ocho factores de seguridad con `output/optimizer/resumen_DE.csv`. Resolver cualquier discrepancia antes de generar modelos. Para una prueba acotada se admite `uv run mathcad --limit 1`.
+
+#### Impresión de hojas Mathcad a PDF
+
+```powershell
+uv run mathcad --print --limit 1
+uv run mathcad --print
+```
+
+`--print` sustituye el modo de recálculo: recorre los archivos `.mcdx` directamente en `output/mathcad/`, ordenados por nombre, y genera un PDF homónimo en `output/mathcad/print/` (`M01.mcdx` → `print/M01.pdf`). No necesita el CSV del optimizador, no llama al recálculo explícito ni guarda cambios en los MCDX originales. Mathcad puede recalcular al abrir una hoja; imprimir las hojas definitivas previamente recalculadas y guardadas. Los PDF conservan el formato de impresión nativo de la hoja (no son las memorias de `uv run memorias`).
+
+Se utiliza `IMathcadPrimeWorksheet3.SaveAs(ruta_pdf)` a través de COM, con una copia temporal del MCDX y la carpeta original como directorio de trabajo. Se verifica el contenido original mediante SHA-256. La carpeta temporal única se crea con permisos heredados (no con `mkdtemp`, que aplica permisos restringidos en Windows desde Python 3.13). La impresora **Microsoft Print to PDF** debe estar activada; no se cambia la impresora predeterminada. No se necesita LaTeX ni MSYS2 para este comando. Ejecutar desde una terminal normal y una carpeta de proyecto con permisos de escritura del usuario; no es necesario elevar permisos. Los permisos existentes de la carpeta y de archivos antiguos no se modifican. Se reutiliza PyMuPDF para comprobar estructura y renderizado y serializar el PDF en memoria (`tobytes`), sin pasarle un archivo abierto de Windows. Python escribe los bytes en un archivo nuevo creado en la carpeta de destino, sin trasladar las ACL ni atributos del archivo generado por la impresora, antes de sustituir la salida anterior; se descartan cambios de la copia y no se cierran otros documentos ni se fuerza el cierre de la aplicación.
+
+Si un PDF falla, se conserva cualquier salida previa, se informa el error y se devuelve código 1 al finalizar. Si falla la publicación en destino o el cierre de una hoja, se interrumpe el lote y se conserva la copia temporal `.mathcad-print-*` para diagnóstico; cerrarla en Mathcad antes de eliminar la carpeta. Los temporales normales se limpian después de liberar COM, con reintentos; si un proceso conserva un bloqueo se informa la ruta, sin cambiar permisos ni terminar procesos. Ante permisos heredados de ejecuciones anteriores, revisar la ACL de la carpeta y ejecutar sin elevación; comprobar primero la exportación manual a una carpeta normal del usuario. El tiempo de espera de 30 s para detectar el PDF completo comienza después de retornar `SaveAs`; no es un límite de ejecución de COM. Ante un bloqueo o diálogo de Mathcad, revisar la aplicación. Si aparece `E_ABORT`, verificar que se pueda guardar manualmente un PDF desde Mathcad y que Microsoft Print to PDF esté habilitada. Antes de publicar el release, verificar el modo `--print --limit 1` en Windows y revisar visualmente el PDF.
+
+Referencias: [API Worksheet, Prime 12](https://support.ptc.com/help/mathcad/r12.0/en/PTC_Mathcad_Help/API/Object_Worksheet.html), [exportación PDF mediante SaveAs](https://community.ptc.com/mathcad-7/programmatically-print-file-to-pdf-125200), [requisito de Microsoft Print to PDF](https://support.ptc.com/help/mathcad/r12.0/es/PTC_Mathcad_Help/about_file_formats.html).
 
 Si cambia el lote, retirar manualmente las hojas obsoletas de `output/mathcad/` antes de continuar. Las semillas se seleccionan aleatoriamente en la configuración actual; para reproducir una búsqueda concreta, conservar su configuración y fijar las semillas.
 
@@ -109,7 +128,7 @@ El lector descubre dinámicamente las hojas de muro del Excel, excluyendo la hoj
 
 ### 4. Generación de modelos en Revit
 
-Requiere el maestro `templates/revit/plantilla.rvt` guardado, sin bastones, con las familias, conjuntos de armadura, restricciones, vistas y cotas esperados por el generador. El script utiliza identificadores de elementos y vistas de este maestro; otra plantilla requiere adaptar y comprobar esas referencias.
+Requiere un maestro RVT local, no compartido, guardado, sin bastones, con las familias, conjuntos de armadura, restricciones, vistas y cotas esperados por el generador. Por defecto utiliza `templates/revit/plantilla.rvt`. Las plantillas alternativas deben derivarse del mismo maestro y conservar los identificadores, geometría de referencia y restricciones esperadas; no se admiten RVT arbitrarios incompatibles.
 
 1. Ejecutar `uv run revit` para abrir `templates/revit/plantilla.rvt` en Revit 2026.
 2. Abrir `src/revit/generador.dyn` en Dynamo, en modo Manual.
@@ -122,15 +141,19 @@ Requiere el maestro `templates/revit/plantilla.rvt` guardado, sin bastones, con 
 | `"BATCH\|test";` | Prueba todos los muros de Excel, con reversión después de cada muro. |
 | `"BATCH\|apply";` | Genera y guarda todos los RVT independientes y sus informes. |
 
-La sintaxis es `MURO|test`, `MURO|apply`, `BATCH|test` o `BATCH|apply`. El primer término selecciona un muro o todos los muros (`BATCH`); el segundo determina si se prueba o se guarda. Sustituir M05-A por el nombre de la hoja correspondiente. Los antiguos modos `MURO|batch`, `height` y `delete` ya no se admiten. Tanto para `test` como para `apply`, abrir el maestro guardado; `apply` crea y abre copias temporales internamente, guarda los resultados independientes y conserva el maestro. No abrir ni crear copias `_GEN` manualmente. Se admite un maestro alternativo `_TEST` o `_MASTER` dentro del proyecto.
+La sintaxis es `MURO|test`, `MURO|apply`, `BATCH|test` o `BATCH|apply`. El primer término selecciona un muro o todos los muros (`BATCH`); el segundo determina si se prueba o se guarda. Sustituir M05-A por el nombre de la hoja correspondiente. Los antiguos modos `MURO|batch`, `height` y `delete` ya no se admiten. Tanto para `test` como para `apply`, abrir el maestro guardado; `apply` crea y abre copias temporales internamente, guarda los resultados independientes y conserva el maestro. No abrir ni crear copias `_GEN` manualmente. También se admite un maestro alternativo `_TEST` o `_MASTER` dentro del proyecto abierto directamente, o cualquier nombre y ubicación seleccionados mediante el lanzador.
 
 #### Lanzador desde terminal
 
 ```powershell
 uv run revit
+uv run revit --template
+uv run revit "C:\ruta\mi plantilla.rvt"
 ```
 
-Abre `templates/revit/plantilla.rvt` mediante la asociación de archivos de Windows (`os.startfile`). No requiere complementos, SDK de .NET, journals ni configuración adicional. Windows y Revit determinan si se abre una nueva sesión o se utiliza una existente. El comando no confirma que el documento haya terminado de abrirse.
+Sin argumentos abre `templates/revit/plantilla.rvt`. `--template` abre `tkinter.filedialog.askopenfilename` inicialmente en `templates/revit/`; cancelar no abre Revit. La ruta explícita admite archivos RVT existentes dentro o fuera del repositorio. Las opciones son excluyentes. El lanzador registra localmente la asociación entre el RVT seleccionado y la raíz del proyecto en `%LOCALAPPDATA%/muros/revit/templates/` (un JSON por ruta, sin datos de diseño). Dynamo consulta este registro para cargar Excel y Mathcad y guardar los resultados en `output/revit/` del proyecto, incluso si Revit ya estaba abierto. Si se mueve el proyecto o se cambia de maestro, ejecutar nuevamente el lanzador. No se copia ni reemplaza el maestro elegido ni se requiere un IFC alternativo para ejecutar Dynamo. El IFC predeterminado es de referencia.
+
+Abre el maestro mediante la asociación de archivos de Windows (`os.startfile`). No requiere complementos, SDK de .NET, journals ni configuración adicional. Windows y Revit determinan si se abre una nueva sesión o se utiliza una existente. El comando no confirma que el documento haya terminado de abrirse.
 
 En Revit, abrir Dynamo y cargar `src/revit/generador.dyn`. El grafo se distribuye en modo Manual con `"BATCH|apply";` como entrada predeterminada; pulsar Run cuando corresponda. Las pruebas y la selección individual siguen disponibles editando el nodo de entrada. El lanzador no modifica el grafo ni las plantillas.
 
@@ -154,22 +177,30 @@ Se redondea exclusivamente la extensión hacia arriba al múltiplo de 5 cm inmed
 
 Se crean conjuntos nativos de Revit (`Rebar.CreateFromCurves`) intercalados en los intervalos del acero principal, verificando que la separación efectiva no exceda la especificada. Las configuraciones de bastones no implementadas o que no caben en el elemento producen un error explícito. El informe registra cantidades, longitudes, pesos estimados, recubrimientos e interferencias aproximadas. Comprobar manualmente los anclajes, interferencias y etiquetas antes de emitir planos.
 
+Los bastones nuevos heredan exclusivamente los parámetros de instancia de texto `Elemento` y `Sentido de Refuerzo` de su conjunto principal de referencia (`pantalla_vertical_1` o `zapata_transversal_1`). El maestro debe tener `Elemento = Pantalla` o `Zapata` según la referencia y `Sentido de Refuerzo = Longitudinal` en ambas. Los valores se heredan y se comprueban contra esa clasificación esperada. Se conserva el texto exacto, se valida antes y después del commit y se registra en `bastones_created[].graphics`. Si faltan parámetros o son ambiguos, la generación del muro con bastones informa un error explícito. Los filtros de la vista y las barras existentes no se modifican. La exportación IFC estándar puede omitir los parámetros personalizados; comprobarlos en Revit.
+
+
+#### Solado
+
+El maestro de 1.4.10 requiere los tres pisos (estructurales o arquitectónicos) de tipo `Solado - 10 cm` (ID 1714268), material Solado, espesor 0.10 m. IDs originales: talón 1714265, puntera 1714854, dentellón 1714493. Las plantillas alternativas deben incluir estos elementos. No unirlos al concreto estructural ni bloquear el croquis a caras o grillas. Las dependencias auxiliares de los pisos, incluidos símbolos de dirección de vano, pueden desaparecer en la reconstrucción; se registran sus IDs y no se recrean explícitamente. No se modifica el maestro.
+
+Se dimensionan según la zapata y el ancho real del dentellón (no la cara inclinada de pantalla); bajo el dentellón el solado se ajusta a su cota inferior, independientemente del nivel de referencia y offset del maestro. Se conserva el nivel real de cada solado y se recalcula el offset a partir de su elevación de proyecto; el continuo hereda el nivel del talón. Sin dentellón, se crean los límites de un único solado continuo. Se conservan los pisos que ya cumplen; los que cambian se reconstruyen con su mismo tipo y nivel de referencia, y offset recalculado, conservando Structural, Mark y Comments (Mark del continuo: Solado-Continuo). Para el solado continuo, Structural de talón y puntera debe coincidir; se conserva ese valor. Se verifica Structural antes y después del commit. Sus IDs pueden cambiar. Antes de mover niveles/grillas, se retiran solados que requieren cambios y se liberan únicamente restricciones ocultas vinculadas a ellos. El borrado se ejecuta una sola vez; se protegen los elementos principales, armaduras, grillas, niveles, vistas, viewports y láminas. Se registran las cotas perdidas y diferencias de etiquetas (`tag_changes`) sin bloquear la salida. Los errores de commit se registran y provocan rollback mediante FailuresProcessing, sin aceptar resoluciones automáticas. Las etiquetas/cotas individuales de solado y las sobreescrituras gráficas por elemento no se transfieren; usar estilos por tipo/material y añadir cotas al final si es necesario.
+
+El JSON registra `solado_before`, `solado_expected`, `solado_operations`, `solado_precommit`, `solado_after` y volumen separado. El volumen de concreto estructural y el acero no incluyen solado. La tabla existente `Metrado - Concreto` se audita y se reporta si incluye solado (`solado_schedule_issues`); no se crean ni editan tablas de lámina. Si hace falta una tabla nativa independiente, crearla con categoría Floors y filtro por tipo `Solado - 10 cm`. Los ensayos comprueban restauración de los solados originales.
+
 #### Vistas y documentación
 
 En la vista de acero superior de zapata, el View Range queda referido al nivel Zapata: Top = `t + 0.10 m`, Cut Plane = `t - 0.05 m`, Bottom y View Depth = `t - 0.10 m`.
 
-Los recortes rectangulares de elevaciones (incluido el dentellón si existe), plantas de zapata y corte transversal se ajustan con 20 cm horizontales (`CROP_HORIZONTAL_MARGIN_M = 0.20`) y 5 cm verticales (`CROP_VERTICAL_MARGIN_M = 0.05`) en los ejes locales de la vista. Se sustituye el margen inferior especial de 70 cm del corte transversal por 5 cm; con `z = 0` en el fondo de zapata, los límites verticales son `t + Hp + 0.05` y `-dk - 0.05`. El SectionBox del isométrico utiliza 20 cm en X/Y y 5 cm en Z globales, incluye todo el concreto, desactiva el Crop Region 2D heredado y conserva la cámara.
+Los recortes rectangulares utilizan 20 cm horizontales (`CROP_HORIZONTAL_MARGIN_M = 0.20`) y 5 cm superiores (`CROP_VERTICAL_MARGIN_M = 0.05`) en los ejes locales de la vista. Las elevaciones de trasdós e intradós excluyen el solado de la envolvente y tienen 2 cm de margen inferior (`CROP_ELEVATION_BOTTOM_MARGIN_M = 0.02`): con `z = 0` en el fondo de zapata, sus límites verticales son `t + Hp + 0.05` y `-dk - 0.02` (`dk=0` si no hay dentellón). Se presupone que el maestro oculta el solado en esas elevaciones mediante un filtro por tipo de piso, no por ElementId; el módulo no modifica la visibilidad. Las plantas de zapata mantienen sus recortes y márgenes previos. El corte transversal incluye el solado y conserva sus márgenes de 5 cm superior/inferior: límites `t + Hp + 0.05` y `-dk - 0.10 - 0.05`. El SectionBox del isométrico utiliza 20 cm en X/Y y 5 cm en Z globales, incluye todo el concreto y solado, desactiva el Crop Region 2D heredado y conserva la cámara.
 
-En una sola lámina se conservan inicialmente los centros originales de los viewports. Los títulos se alinean al borde izquierdo sin separación adicional (`TITLE_GAP_M = 0.0`). Las seis vistas de modelo quedan a escala 1:20 (`MODEL_VIEW_SCALE = 20`); no se reduce la escala. La leyenda conserva su escala original. No se alteran la profundidad de corte ni Annotation Crop.
+**Composición manual de láminas.** El maestro RVT seleccionado determina la cantidad de láminas, asignación de vistas, posiciones de los viewports, escalas, rotaciones, numeración de detalle y cajetines. Las leyendas pueden aparecer en varias hojas. Las seis vistas de modelo existentes deben conservar sus identificadores y estar colocadas exactamente una vez cada una; se admiten otras vistas, tablas y leyendas. No se crean, dividen, eliminan ni redistribuyen láminas automáticamente.
 
-**Distribución de láminas.** Si las envolventes reales de los viewports y títulos se solapan entre sí, invaden la leyenda o exceden la zona útil, el generador crea dos láminas en el mismo RVT:
+Tras regenerar los recortes y SectionBox, se restauran los centros de los viewports en coordenadas de papel, con tolerancia de 1 mm, incluyendo la isometría. Se conserva `LabelOffset.X` (posición horizontal relativa a la esquina inferior izquierda del viewport), `LabelLineLength`, el tipo de viewport y la escala. Para las seis vistas de modelo, `LabelOffset.Y` se toma de la planta de acero superior de zapata del maestro (o de la inferior si falta el título superior); no se modifica el título de leyendas ni de vistas auxiliares. Se registra el objetivo en `viewport_label_targets`. No se fuerza 1:20. No se alteran profundidad de corte ni Annotation Crop. Las regiones de recorte y cajas 3D continúan ajustándose a las dimensiones calculadas de cada muro con los márgenes anteriores.
 
-- `<muro>-01`: acero superior e inferior de zapata apilados a la izquierda; isometría a la derecha.
-- `<muro>-02`: elevaciones de acero trasdós e intradós apiladas a la izquierda; corte transversal a la derecha.
+Se sustituye el código independiente `M01` en el número y nombre de las láminas y en los nombres de las seis vistas de modelo, conservando los sufijos (por ejemplo, `M01-02` → `M05-B-02`). Los campos sin ese código se conservan; el JSON enumera los números sin código. Se comprueba la pertenencia a la hoja, identidad de cada viewport, cajetines y tablas.
 
-La segunda hoja se crea con el mismo cajetín que la lámina maestra. La Legend existente se coloca en ambas hojas con sus coordenadas y tipo originales. Si la composición inicial cabe, se conserva una sola lámina `<muro>`. Se permite contacto entre las envolventes de viewports y títulos sin separación adicional (`SHEET_SPACING_M = 0.0`), no solapes. La zona útil conserva el margen exterior de 15 mm (`SHEET_FRAME_MARGIN_M`) y la envolvente original expandida 20 mm (`SHEET_TEMPLATE_EXPANSION_M`). Puede especificarse mediante `SHEET_USABLE_BOUNDS_M = (xmin, ymin, xmax, ymax)` en metros de papel; no se detectan gráficamente los límites interiores del cajetín.
-
-Las dos columnas se centran con espacios libres equivalentes cuando las dimensiones lo permiten. La columna derecha se ajusta a las envolventes medidas y a la leyenda fija. Si persiste un conflicto a 1:20, se conserva la distribución de dos láminas para revisión manual (`sheet_layout.status = review_fit`). Si falla la API, se revierte la redistribución y se registra el error. No se crean terceras láminas ni se reducen escalas. Verificar los planos visualmente antes de emitirlos.
+Se registran solapes entre cajas y títulos de distintos viewports por hoja y desbordamientos respecto al Outline de papel real; estos problemas gráficos se dejan para revisión manual (`sheet_layout.status = review_fit`), sin desplazar otras vistas ni reducir escalas. No se detectan invasiones del cajetín interior o de tablas por superposición gráfica. El informe incluye `sheets_before`, `sheets_expected`, `sheet_layout.sheets`, `viewports_before` y `viewports_after`; estos dos últimos se indexan por ElementId de viewport, no por ID de vista. Se verifican las posiciones y los recortes al revertir un ensayo.
 
 #### Validación y estados de ejecución
 
@@ -196,7 +227,7 @@ output/revit/Muros_Generados_.../
 | `REVIEW_APPLY` / `REVIEW_BATCH` | Modelo generado para revisión, con observaciones pendientes. |
 | `ERROR` / `INCOMPLETE_BATCH` | Error de ejecución o lote incompleto. |
 
-Revisar `review_reasons`, `constraint_issues`, `constraint_diagnostics`, `centerline_issues`, `footing_cover_issues`, `unexpected_lost_dimension_ids`, `new_warnings`, `bastones_created`, `bastones_interferences`, `view_adjustments`, `view_adjustment_issues`, `viewports_before`, `viewports_after`, `viewport_overlaps` y `sheet_layout` (modo, número de hojas, límites útiles, distribución, escalas, desbordamientos y viewports de cada hoja) cuando estén disponibles. Se registran las restricciones por etapas (geometría, acero, regeneración y commit), y se comprueba el recubrimiento de las capas principales de zapata. Los modos de prueba revierten sus cambios; los ID de los bastones creados durante la prueba son transitorios.
+Revisar `review_reasons`, `constraint_issues`, `constraint_diagnostics`, `centerline_issues`, `footing_cover_issues`, `unexpected_lost_dimension_ids`, `new_warnings`, `bastones_created`, `bastones_interferences`, `view_adjustments`, `view_adjustment_issues`, `viewports_before`, `viewports_after`, `viewport_overlaps` y `sheet_layout` (modo, número de hojas, Outline, escalas, desbordamientos y viewports de cada hoja) cuando estén disponibles. Se registran las restricciones por etapas (geometría, acero, regeneración y commit), y se comprueba el recubrimiento de las capas principales de zapata. Los modos de prueba revierten sus cambios; los ID de los bastones creados durante la prueba son transitorios.
 
 Las incidencias técnicas de restricciones, geometría, recubrimiento o advertencias nuevas bloquean la consolidación. Los solapes estimados de bastones, anclajes referenciales, ajustes de vistas fallidos y pérdidas previstas de anotaciones dependientes del dentellón pueden quedar como observaciones de revisión. Un estado de ejecución satisfactorio no certifica el diseño ni sustituye la revisión de los planos.
 
@@ -218,7 +249,7 @@ Git conserva el código, la documentación, el lockfile y las plantillas de entr
 
 ## Alcance de esta versión
 
-Versión del paquete: **1.3.2**. Generador Revit: revisión **06.3** (cambios posteriores al release inicial, sin nuevo tag). Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
+Versión del paquete y revisión del generador Revit: **1.4.10**. Las operaciones que dependen de las aplicaciones propietarias deben comprobarse en sus entornos nativos, en particular los ajustes de vistas y el resultado final de las armaduras y sus anclajes. Los parámetros y las hipótesis de cálculo deben adaptarse y verificarse para cada proyecto.
 
 
 ## Ensamblajes de movimiento de tierras en Civil 3D (v1.2.1)
@@ -356,6 +387,21 @@ uv run memorias --demo
 ```
 
 El comando consume los `.mcdx` **recalculados y guardados** de `output/mathcad/` (no el maestro) y publica un HTML autocontenido y un PDF por muro en `output/memorias/`. La prueba `--demo` usa exclusivamente `templates/mathcad/plantilla.mcdx`, con aviso de no validez constructiva y salida separada `output/memorias_demo/`. Se puede personalizar la identificación del proyecto y la bibliografía mediante `--config ruta.toml`; la configuración predeterminada está en `src/muros/memorias/assets/proyecto.toml`.
+
+### Entregable consolidado con anexos Mathcad
+
+```powershell
+uv run memorias
+uv run memorias --mathcad
+```
+
+`--mathcad` ejecuta primero el mismo procedimiento de impresión que `uv run mathcad --print`, para todos los MCDX seleccionados por `--plantillas` (por defecto `output/mathcad/`). No requiere ejecutar `mathcad --print` previamente; este comando sigue disponible de forma independiente. Si alguna impresión falla, cancela la consolidación, sin utilizar PDF antiguos. Si todas finalizan correctamente, une cada nueva impresión `output/mathcad/print/MXX.pdf` con la memoria existente `output/memorias/MXX.pdf`. No regenera las memorias HTML/PDF ni requiere LaTeX para la unión; ejecutar `uv run memorias` previamente si faltan las memorias o han cambiado los MCDX. Se comprueban todos los pares antes de publicar; si falta alguno o es ilegible, no se generan nuevos entregables. Se advierte si algún PDF es anterior al MCDX (la fecha no garantiza correspondencia de resultados). El orden es natural por nombre, incluyendo sufijos A/B. Se publica únicamente `output/memorias/entregable/memoria.pdf`, siempre con memoria primero y anexo inmediatamente después. Todas sus páginas se ajustan a A4 vertical (210 × 297 mm), centradas y a escala proporcional, sin recorte ni rasterización; una página apaisada se ajusta dentro del A4 vertical. El contenido vectorial y el texto se conservan, pero no se trasladan anotaciones, enlaces interactivos ni formularios. Los PDF fuente conservan sus dimensiones y no se modifican. El consolidado se valida antes de reemplazar el anterior. Tras publicar, se retiran únicamente los PDF individuales antiguos correspondientes a los muros consolidados dentro de `entregable/`; otros documentos se conservan. Si no se pueden retirar, se avisa y se devuelve un código de error. No se combina con `--muro`, `--archivo` ni `--demo`; admite `--plantillas` y `--salida` para rutas alternativas. No requiere dependencias nuevas.
+
+Si los PDF nativos siguen fallando, guardar manualmente una hoja como PDF en Mathcad y abrirla en Sumatra. PTC documenta problemas de impresión en Prime 12 relacionados con actualizaciones de Windows y fuentes ([incidencia CS477840 y discusión](https://community.ptc.com/mathcad-7/save-as-pdf-or-print-to-pdf-causing-unexpected-error-mathcad-prime-12-175521/index1.html)). No se modifican configuraciones de seguridad de Windows ni de Mathcad automáticamente. Si la impresión manual falla, revisar actualizaciones de PTC/Microsoft y probar una copia de la hoja con otra fuente; si solo falla el comando, conservar el PDF de prueba y el mensaje exacto para diagnóstico.
+
+### Vista representativa de SAP2000
+
+Exportar manualmente la vista de cada muro a PNG (SAP2000: File > Capture Picture) y guardarla en `output/sap2000/M01.png`, `M02.png`, `M04-A.png`, etc., con el mismo nombre base del MCDX. `uv run memorias` inserta la captura debajo del título y antes del numeral 1, centrada y con altura máxima de 48 mm, sin deformarla. La captura queda incrustada en el HTML y PDF. Si falta o no es legible, se emite un WARNING por muro y se genera la memoria sin captura; no se buscan otros formatos. `--demo` no incorpora capturas. `--mathcad` conserva su comportamiento: imprime anexos y consolida memorias existentes; regenerar primero las memorias si se agregaron capturas.
 
 ### Requisitos adicionales para las memorias
 

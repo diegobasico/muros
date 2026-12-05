@@ -7,11 +7,8 @@ import time
 import hashlib
 import zipfile
 import argparse
-import pythoncom
 
 from pathlib import Path
-from win32com.client import CastTo, constants
-from win32com.client.gencache import EnsureDispatch
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "output" / "mathcad"
@@ -42,6 +39,8 @@ tiempo_calculo = 15
 
 
 def esperar(segundos):
+    import pythoncom
+
     fin = time.monotonic() + segundos
 
     while time.monotonic() < fin:
@@ -186,12 +185,18 @@ def verificar(archivos):
     return discrepancias
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--limit", type=int, default=None)
-    args = parser.parse_args()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Recalcula hojas Mathcad o las exporta a PDF.")
+    parser.add_argument("--limit", type=int, default=None, help="Procesa solo las primeras N hojas.")
+    parser.add_argument("--print", action="store_true", dest="imprimir", help="Exporta a PDF sin guardar cambios en los MCDX.")
+    args = parser.parse_args(argv)
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit debe ser mayor que cero.")
 
-    archivos = sorted(OUTPUT.glob("*.mcdx"))
+    archivos = sorted(
+        p for p in OUTPUT.glob("*")
+        if p.is_file() and p.suffix.lower() == ".mcdx" and not p.name.startswith("~")
+    )
 
     if args.limit is not None:
         archivos = archivos[: args.limit]
@@ -199,6 +204,15 @@ def main():
     if not archivos:
         print("No se encontraron hojas de Mathcad.")
         return 1
+
+    if args.imprimir:
+        from .mathcad_print import imprimir
+
+        return imprimir(archivos)
+
+    import pythoncom
+    from win32com.client import CastTo, constants
+    from win32com.client.gencache import EnsureDispatch
 
     pythoncom.CoInitialize()
 

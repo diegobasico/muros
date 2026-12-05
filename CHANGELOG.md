@@ -1,5 +1,82 @@
 # Cambios
 
+## 1.5.1
+
+- Consolidar únicamente `memoria.pdf` con todas las páginas en A4 vertical, centradas y escaladas proporcionalmente sin rasterizar. Retirar los individuales obsoletos de los muros consolidados después de publicar; preservar los PDF fuente.
+
+- Incorporar opcionalmente la captura PNG homónima de SAP2000 (`output/sap2000/MXX.png`) bajo el título de cada memoria, centrada y con altura máxima de 48 mm. Advertir por muro si falta o no se puede leer; generar sin captura. Mantener el flujo de impresión y consolidación.
+
+## 1.5.0
+
+- Corregir la creación de temporales con ACL heredadas en Windows/Python 3.13+, serializar PDF en memoria antes de publicar y liberar referencias COM antes de limpiar temporales. Interrumpir el lote ante errores de publicación.
+
+- Publicar `mathcad --print` en `output/mathcad/print/`; reescribir los PDF mediante PyMuPDF en archivos nuevos del destino, sin trasladar los permisos del productor. Validar estructura, páginas y renderizado antes de publicar.
+- Incorporar `memorias --mathcad` para consolidar las memorias y las impresiones nativas recién generadas por muro y generar `output/memorias/entregable/memoria.pdf` en orden natural. Invocar internamente el mismo procedimiento que `mathcad --print`; cancelar si falla alguna impresión, sin reutilizar anexos antiguos. Rechazar entradas ausentes o inválidas antes de publicar.
+- Sin nuevas dependencias. Pruebas nativas de Mathcad y permisos en Windows pendientes.
+
+- Incorporar `uv run mathcad --print` para exportar los MCDX de `output/mathcad/` a PDF mediante la API COM nativa de Mathcad Prime; admite `--limit`.
+- Exportar desde copias temporales, preservar los originales y validar los PDF con PyMuPDF antes de sustituir salidas anteriores. Registrar errores por archivo e interrumpir si no se puede cerrar la copia.
+- Mantener el recálculo y la validación cruzada existentes sin cambios de metodología. Sin dependencias Python nuevas. Requiere Microsoft Print to PDF; prueba nativa en Windows pendiente.
+
+## 1.4.10
+
+- Heredar la clasificación gráfica de los bastones desde los conjuntos principales de pantalla y zapata: `Elemento` (Pantalla o Zapata) y `Sentido de Refuerzo` (Longitudinal), conservando los valores exactos del maestro y comprobando la clasificación esperada.
+- Comprobar parámetros de instancia de texto y validar la asignación antes y después del commit; registrar referencia y valores en el JSON. No modificar filtros, armaduras existentes, geometría ni restricciones. Prueba nativa pendiente.
+
+## 1.4.9
+
+- Unificar separación vertical de títulos de las seis vistas de modelo con la vista de acero superior de zapata de la plantilla. Mantener coordenada horizontal, longitud de línea, centro, escala y rotación; no modificar leyendas ni otras vistas.
+- Conservar ajustes de recorte de 1.4.8 y generación de 1.4.7. Prueba nativa pendiente.
+
+## 1.4.8
+
+- Excluir el solado de los recortes de elevaciones de trasdós e intradós, suponiendo que la plantilla lo oculta por filtro de tipo. Reducir su margen inferior de 5 a 2 cm de modelo.
+- Mantener recortes de zapata, corte transversal, SectionBox, centros de viewports, títulos y lógica de generación de 1.4.7. Prueba nativa pendiente.
+
+## 1.4.7
+
+- Simplificar reconstrucción de solados: borrar una vez y permitir dependencias auxiliares; proteger elementos principales y láminas.
+- Registrar cambios de etiquetas y pérdidas de cotas como revisión documental sin bloquear el guardado; conservar verificaciones técnicas y rollback de errores reales.
+- Corregir bloqueos observados en el lote nativo 1.4.6. Ejecución nativa de 1.4.7 pendiente.
+
+## 1.4.6
+
+- Admitir la cascada de eliminación de los símbolos de dirección de vano de pisos estructurales, exclusivamente si son dependencias lógicas del solado y de la categoría y clases verificadas en los informes nativos de 1.4.5. Registrar los IDs eliminados; no recrear explícitamente estos símbolos.
+- Mantener la protección de otros elementos, la reversión de errores y la secuencia previa al redimensionamiento. Añadir prueba de regresión para los casos de talón y puntera. Prueba nativa pendiente.
+
+## 1.4.5
+
+- Corregir secuencia de solados: retirar los afectados antes de mover niveles y grillas; conservar los que cumplen y reconstruir tras ajustar la geometría.
+- Liberar alineaciones ocultas vinculadas al solado, auditar borrado reversible y distinguir dependencias de croquis y cotas del solado de referencias ajenas. Registrar elementos eliminados y cotas por reponer.
+- Registrar fallos de transacción y solicitar rollback sin resolución automática; mantener protecciones de concreto, acero y documentación. Prueba nativa pendiente.
+
+## 1.4.4
+
+- Validar solados por geometría y cota superior absoluta, sin imponer nivel Dentellón ni offset cero. Conservar el nivel real de la plantilla y recalcular el offset tras redimensionar; el continuo hereda el nivel del talón.
+- Conservar Structural y controles geométricos, de volumen y de dependencias. Añadir pruebas de niveles y offsets alternativos; ejecución nativa pendiente.
+
+## 1.4.3
+
+- Admitir solados con Structural activado o desactivado; conservar el valor individual al reconstruir mediante la sobrecarga explícita de Floor.Create y comprobarlo antes y después del commit.
+- Para solado continuo, exigir coincidencia de Structural entre talón y puntera. Mantener separación del metrado de concreto armado, geometría, composición y demás módulos.
+- Pruebas unitarias sin Revit; ejecución nativa pendiente.
+
+## 1.4.2
+
+- Incorporar los solados no estructurales de 10 cm del maestro. Con dentellón: tres solados; sin dentellón: un solado continuo bajo zapata, sin sobreancho.
+- Conservar elementos sin cambios; reconstruir únicamente contornos incompatibles con `Floor.Create`, rechazando pérdidas de referencias externas. Validar geometría, volumen y restauración en test.
+- Ampliar recortes de elevaciones, corte y SectionBox para incluir el solado sin modificar centros, escalas, títulos ni composición. Registrar metrado de solado independiente y revisar inclusión en la tabla de concreto.
+- Sin cambios en armaduras, bastones, cálculo, lanzador ni otros módulos. Ejecución nativa pendiente.
+
+## 1.4.1
+
+- Actualizar el maestro predeterminado `templates/revit/plantilla.rvt` y su IFC de referencia con el M01 revisado.
+- Conservar la composición manual de todas las láminas, centros, escalas, rotaciones, títulos, cajetines y tablas. No dividir ni redistribuir hojas; registrar solapes y desbordamientos para revisión manual.
+- Mantener CropBox, View Range, SectionBox y la restauración de centros de viewports; no modificar el cálculo, las restricciones de armaduras ni la generación de bastones.
+- Admitir `uv run revit --template` (selector RVT en la carpeta del maestro) y `uv run revit "ruta/al/maestro.rvt"`. El comando sin argumentos conserva el maestro predeterminado.
+- Vincular la plantilla seleccionada con los datos y la salida del proyecto, también fuera del repositorio, sin copiar ni modificar el RVT original. Mantener la validación de compatibilidad del maestro.
+- Unificar la revisión del generador con la versión del paquete. Pruebas unitarias sin Revit; ejecución nativa pendiente.
+
 ## 1.4.0
 
 - Reemplazar la conversión PDF→SVG de `dvisvgm`/Poppler por PyMuPDF, administrado por `uv`, sin dependencia de Ghostscript ni MSYS2 para las fórmulas.

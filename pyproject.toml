@@ -1,6 +1,6 @@
 [project]
 name = "muros"
-version = "1.4.0"
+version = "1.5.1"
 description = "Optimización de muros de contención"
 readme = "README.md"
 authors = [{ name = "diego", email = "diego.ugaz13@gmail.com" }]

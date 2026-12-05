@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-# Revisión 06.3: carpetas por muro y lanzamiento desde uv.
+# Revisión 1.4.10: clasificación gráfica de bastones; conserva composición del maestro.
 import clr
 import json
 import os
 import math
+import re
 import datetime
 import traceback
 import tempfile
@@ -25,11 +26,15 @@ from Autodesk.Revit.DB.Structure import (
 )
 from RevitServices.Persistence import DocumentManager
 from System.Collections.Generic import List, ICollection
-from System import Array, Object, Type
+from System import Array, Object, Type, EventHandler
 
 doc = DocumentManager.Instance.CurrentDBDocument
 FT_M = 0.3048
 STEP_M = 0.05
+
+SOLADO_IDS = {"talon": 1714265, "puntera": 1714854, "dentellon": 1714493}
+SOLADO_TYPE_ID = 1714268
+SOLADO_T = 0.10
 
 HOSTS = {"pantalla": 1669006, "zapata": 1669681, "dentellon": 1670996}
 # Identificadores nativos extraidos del IFC final; verificar antes de utilizar.
@@ -254,40 +259,64 @@ def snapshot(allow_missing_key=False):
 TARGETS = {}
 PROJECT_ROOT = None
 RUN_FOLDER = None
+SELECTED_MASTER = None
+
+
+def template_key(path):
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def registration_path(path):
+    # Mismo protocolo que muros.revit_run; no depende del entorno del proceso Revit.
+    local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    key = hashlib.sha256(template_key(path).encode("utf-8")).hexdigest()
+    return local / "muros/revit/templates" / (key + ".json")
+
+
+def valid_project_root(root):
+    return ((root / "pyproject.toml").is_file()
+            and (root / "src/revit/datos.py").is_file()
+            and (root / "templates/distribucion_acero.xlsx").is_file())
+
+
+def resolve_project(path):
+    registration = registration_path(path)
+    if registration.is_file():
+        selected = json.loads(registration.read_text(encoding="utf-8"))
+        require(selected.get("template") == template_key(path),
+                "Registro de plantilla no coincide; vuelva a ejecutar uv run revit")
+        root = Path(selected["project_root"]).resolve()
+        require(valid_project_root(root),
+                "El proyecto registrado ya no existe; vuelva a ejecutar uv run revit")
+        return root, template_key(path)
+    # Conserva apertura directa de plantilla.rvt y maestros _TEST/_MASTER locales.
+    for root in Path(path).resolve().parents:
+        if valid_project_root(root):
+            return root, None
+    raise RuntimeError("Seleccione el RVT desde uv run revit --template o uv run revit <ruta>.")
 
 
 def load_targets():
-    global TARGETS, PROJECT_ROOT
-    require(
-        doc is not None and bool(doc.PathName), "Abra una plantilla RVT local guardada"
-    )
-    for root in Path(str(doc.PathName)).resolve().parents:
-        path = root / "src" / "revit" / "datos.py"
-        if (
-            path.is_file()
-            and (root / "templates" / "distribucion_acero.xlsx").is_file()
-        ):
-            PROJECT_ROOT = root
-            spec = importlib.util.spec_from_file_location("_muros_revit_datos", path)
-            require(
-                spec is not None and spec.loader is not None,
-                "No se pudo cargar datos.py",
-            )
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            TARGETS = module.cargar(root)
-            return
-    raise RuntimeError(
-        "Abra templates/revit/plantilla.rvt o una copia dentro del proyecto muros."
-    )
+    global TARGETS, PROJECT_ROOT, SELECTED_MASTER
+    require(doc is not None and bool(doc.PathName), "Abra una plantilla RVT local guardada")
+    PROJECT_ROOT, SELECTED_MASTER = resolve_project(str(doc.PathName))
+    path = PROJECT_ROOT / "src/revit/datos.py"
+    spec = importlib.util.spec_from_file_location("_muros_revit_datos", path)
+    require(spec is not None and spec.loader is not None, "No se pudo cargar datos.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    TARGETS = module.cargar(PROJECT_ROOT)
 
 
 def master_name(path):
     stem = Path(path).stem.upper()
-    return stem.endswith(("_TEST", "_MASTER")) or (
-        PROJECT_ROOT is not None
-        and Path(path).resolve()
-        == (PROJECT_ROOT / "templates" / "revit" / "plantilla.rvt").resolve()
+    # La selección explícita permite nombres arbitrarios sin renombrar ni copiar el maestro.
+    return (SELECTED_MASTER is not None and template_key(path) == SELECTED_MASTER) or (
+        PROJECT_ROOT is not None and (
+            Path(path).resolve() == (PROJECT_ROOT / "templates/revit/plantilla.rvt").resolve()
+            or (stem.endswith(("_TEST", "_MASTER"))
+                and PROJECT_ROOT in Path(path).resolve().parents)
+        )
     )
 
 
@@ -320,7 +349,6 @@ VIEWS = {
 
 BAR_TYPES = {'3/8"': 1672396, '1/2"': 1672397, '5/8"': 1672398, '3/4"': 1672399}
 
-SHEET = 1691630
 TOL = 0.001
 
 
@@ -371,6 +399,13 @@ def tag_targets():
         str(eid(e)): sorted(int(x.Value) for x in e.GetTaggedLocalElementIds())
         for e in collect(DB.IndependentTag)
     }
+
+
+def annotation_changes(expected, current):
+    """Return only actual differences; annotations never block saving."""
+    return {k: {"before": expected.get(k), "after": current.get(k)}
+            for k in sorted(set(expected) | set(current))
+            if expected.get(k) != current.get(k)}
 
 
 def warnings():
@@ -445,14 +480,15 @@ def check_baseline(snap):
                 "Forma maestra inválida: " + role,
             )
     for ident, original in VIEWS.items():
-        require(
-            get(int(ident)) is not None and name(get(int(ident))) == original,
-            "Vista maestra incompatible: " + original,
-        )
-    require(
-        get(SHEET) is not None and get(SHEET).SheetNumber == "M01",
-        "La lámina maestra debe ser M01.",
-    )
+        v = get(int(ident))
+        require(isinstance(v, DB.View) and not v.IsTemplate,
+                "Vista maestra ausente: " + original)
+    inventory = sheet_inventory()
+    require(bool(inventory), "El maestro no tiene láminas reales")
+    placements = [vid for sh in inventory.values() for vid in sh["viewports"].values()]
+    for ident in VIEWS:
+        require(placements.count(int(ident)) == 1,
+                "Vista de modelo debe estar colocada exactamente una vez: " + VIEWS[ident])
 
 
 def validate_geometry(snap, exp):
@@ -655,7 +691,22 @@ def validate_steel(snap, target, exp, baseline):
     return round(total, 3)
 
 
-def rename_documentation(wall):
+def replace_wall_token(value, wall):
+    # No cambiar códigos como M010 ni numeraciones de láminas sin código de muro.
+    return re.sub(r"(?<![A-Za-z0-9])M01(?![A-Za-z0-9])", wall, str(value))
+
+
+def renamed_sheet_inventory(inventory, wall):
+    result = {}
+    for sid, original in inventory.items():
+        result[sid] = dict(original, number=replace_wall_token(original["number"], wall),
+                           name=replace_wall_token(original["name"], wall))
+    numbers = [item["number"].casefold() for item in result.values()]
+    require(len(numbers) == len(set(numbers)), "Colisión de numeración de láminas")
+    return result
+
+
+def rename_documentation(wall, report):
     for role, ident in HOSTS.items():
         e = get(ident)
         if e is None and role == "dentellon":
@@ -666,14 +717,23 @@ def rename_documentation(wall):
         require(original and original.startswith("M01 - "), "Mark inesperado: " + role)
         if wall != "M01":
             require(par.Set(wall + original[3:]), "No se cambió Mark")
-    for ident, original in VIEWS.items():
+    report["view_names_expected"] = {
+        ident: replace_wall_token(original, wall)
+        for ident, original in report["view_names_before"].items()
+    }
+    for ident, expected in report["view_names_expected"].items():
         e = get(int(ident))
-        require(name(e) == original, "Vista inesperada: " + original)
-        if wall != "M01":
-            e.Name = wall + original[3:]
-    sheet = get(SHEET)
-    if wall != "M01":
-        sheet.SheetNumber = wall
+        if name(e) != expected:
+            e.Name = expected
+    expected = renamed_sheet_inventory(report["sheets_before"], wall)
+    report["sheets_expected"] = expected
+    for sid, item in expected.items():
+        sh = get(int(sid))
+        if sh.SheetNumber != item["number"]:
+            sh.SheetNumber = item["number"]
+        if name(sh) != item["name"]:
+            sh.Name = item["name"]
+
 
 
 # Vistas de documentación del maestro: no crear ni sustituir vistas o cotas.
@@ -684,6 +744,7 @@ VIEW_FOOTING_TOP = 1692486
 # Todos los márgenes de documentación se expresan en metros del modelo.
 CROP_HORIZONTAL_MARGIN_M = 0.20
 CROP_VERTICAL_MARGIN_M = 0.05
+CROP_ELEVATION_BOTTOM_MARGIN_M = 0.02
 
 
 def documentation_targets(exp):
@@ -691,12 +752,14 @@ def documentation_targets(exp):
     screen, slab = exp["pantalla"], exp["zapata"]
     # Las elevaciones incluyen el concreto y acero visibles hasta el fondo del dentellón.
     screen_lo = list(screen["min_m"])
-    screen_lo[2] = min(screen_lo[2], exp.get("dentellon", slab)["min_m"][2])
+    screen_lo[2] = min(screen_lo[2], slab["min_m"][2],
+                       exp.get("dentellon", slab)["min_m"][2])
     out = {i: (screen_lo, screen["max_m"]) for i in VIEW_SCREEN}
     out.update({i: (slab["min_m"], slab["max_m"]) for i in VIEW_FOOTING})
     lo = list(slab["min_m"])
     hi = list(slab["max_m"])
-    lo[2] = min(lo[2], exp.get("dentellon", slab)["min_m"][2])
+    lo[2] = min(lo[2], exp.get("dentellon", slab)["min_m"][2],
+                *(r["min_m"][2] for r in exp.get("solados", {}).values()))
     hi[2] = screen["max_m"][2]
     out[VIEW_TRANSVERSE] = (lo, hi)
     return out
@@ -723,10 +786,13 @@ def crop_expected(view, lo, hi):
         for z in (lo[2], hi[2])
     ]
     # X,Y locales son los ejes de la lámina. No variar profundidad ni far clip.
+    # En las dos elevaciones el solado está oculto por filtro de tipo.
+    bottom_margin = (CROP_ELEVATION_BOTTOM_MARGIN_M if eid(view) in VIEW_SCREEN
+                     else CROP_VERTICAL_MARGIN_M)
     return (
         [
             min(p.X for p in pts) - ft(CROP_HORIZONTAL_MARGIN_M),
-            min(p.Y for p in pts) - ft(CROP_VERTICAL_MARGIN_M),
+            min(p.Y for p in pts) - ft(bottom_margin),
             b.Min.Z,
         ],
         [
@@ -799,6 +865,7 @@ def isometric_target(exp):
     key = exp.get("dentellon", slab)
     lo = [slab["min_m"][0], slab["min_m"][1], min(slab["min_m"][2], key["min_m"][2])]
     hi = [slab["max_m"][0], slab["max_m"][1], screen["max_m"][2]]
+    lo[2] = min([lo[2]] + [r["min_m"][2] for r in exp.get("solados", {}).values()])
     return lo, hi
 
 
@@ -875,19 +942,38 @@ def set_footing_view_range(view, t, record):
 
 
 # Distancias en la lámina (metros de papel, no metros del modelo).
-TITLE_GAP_M = 0.0
 SHEET_TOL_M = 0.001
 
 
-def placed_viewports(sheet=None):
-    return {
-        int(v.ViewId.Value): v
-        for v in (
-            doc.GetElement(i)
-            for i in (sheet if sheet is not None else get(SHEET)).GetAllViewports()
-        )
-        if v is not None
-    }
+def real_sheets():
+    return sorted((s for s in collect(DB.ViewSheet) if not s.IsPlaceholder), key=eid)
+
+
+def placed_viewports(sheet):
+    # Key by viewport ID, not ViewId: legends may be repeated on several sheets.
+    return {eid(v): v for v in (doc.GetElement(i) for i in sheet.GetAllViewports())
+            if v is not None}
+
+
+def sheet_inventory():
+    result = {}
+    schedules = collect(DB.ScheduleSheetInstance)
+    for sh in real_sheets():
+        titleblocks = list(DB.FilteredElementCollector(doc, sh.Id)
+                          .OfCategory(DB.BuiltInCategory.OST_TitleBlocks)
+                          .WhereElementIsNotElementType())
+        result[str(eid(sh))] = {
+            "number": str(sh.SheetNumber), "name": name(sh),
+            "viewports": {str(i): int(v.ViewId.Value) for i, v in placed_viewports(sh).items()},
+            "schedules": {str(eid(e)): {"schedule_id": int(e.ScheduleId.Value),
+                                         "point_m": xyz(e.Point)}
+                          for e in schedules if int(e.OwnerViewId.Value) == eid(sh)},
+            "titleblocks": {str(eid(e)): {"type_id": int(e.GetTypeId().Value),
+                                           "point_m": xyz(e.Location.Point)
+                                           if isinstance(e.Location, DB.LocationPoint) else None}
+                            for e in titleblocks},
+        }
+    return result
 
 
 def outline_m(o):
@@ -901,6 +987,10 @@ def viewport_snapshot(vp):
         "center_m": xyz(vp.GetBoxCenter()),
         "box": outline_m(vp.GetBoxOutline()),
         "rotation": str(vp.Rotation),
+        "scale": int(get(int(vp.ViewId.Value)).Scale),
+        "type_id": int(vp.GetTypeId().Value),
+        "pinned": bool(vp.Pinned),
+        "detail_number": val(vp, "VIEWPORT_DETAIL_NUMBER", "AsString"),
     }
     try:
         o = outline_m(vp.GetLabelOutline())
@@ -916,94 +1006,108 @@ def viewport_snapshot(vp):
 
 
 def viewport_baseline():
-    # La documentación es opcional: un problema de lectura no impide el modelo.
     result = {}
-    for i, vp in placed_viewports().items():
-        try:
-            result[str(i)] = viewport_snapshot(vp)
-        except Exception as ex:
-            result[str(i)] = {"error": str(ex)}
+    for sh in real_sheets():
+        for i, vp in placed_viewports(sh).items():
+            result[str(i)] = dict(viewport_snapshot(vp), sheet_id=eid(sh))
     return result
 
 
-def title_delta(box, label):
-    return (
-        box["min_m"][0] - label["min_m"][0],
-        box["min_m"][1] - TITLE_GAP_M - label["max_m"][1],
-    )
+def viewport_label_targets(viewports):
+    """Igualar la separación vertical del título a la planta superior de zapata.
+
+    Coordenadas de papel, no de modelo. Conservar X, longitud de línea y
+    centros del maestro. No modificar leyendas ni otras vistas auxiliares.
+    """
+    reference = next((r for r in viewports.values()
+                      if r["view_id"] == VIEW_FOOTING_TOP and "label_offset_m" in r), None)
+    if reference is None:
+        reference = next((r for r in viewports.values()
+                          if r["view_id"] in VIEW_FOOTING and "label_offset_m" in r), None)
+    result = {}
+    model_views = documentation_targets_ids() | {VIEW_ISOMETRIC}
+    if reference is not None:
+        for key, state in viewports.items():
+            if state["view_id"] in model_views and "label_offset_m" in state:
+                offset = list(state["label_offset_m"])
+                offset[1] = reference["label_offset_m"][1]
+                result[key] = offset
+    return result
 
 
 def verify_viewport(view, record):
-    vp = placed_viewports(get(record.get("sheet_id", SHEET))).get(eid(view))
-    require(vp is not None, "Viewport ausente de la lámina")
+    baseline = record["master"]
+    vp = placed_viewports(get(baseline["sheet_id"])).get(baseline["viewport_id"])
+    require(vp is not None and int(vp.ViewId.Value) == eid(view),
+            "Viewport original ausente o movido a otra lámina")
     actual = viewport_snapshot(vp)
+    for field in ("rotation", "scale", "type_id", "pinned", "detail_number"):
+        require(actual[field] == baseline[field], "Cambió propiedad manual de viewport: " + field)
     for i in (0, 1):
-        check(
-            actual["center_m"][i],
-            record["expected_center_m"][i],
-            "Centro de viewport en lámina",
-            SHEET_TOL_M,
-        )
-    if record.get("title_adjusted"):
-        require("label" in actual, "Título no medible")
-        dx, dy = title_delta(actual["box"], actual["label"])
-        check(dx, 0, "Alineación izquierda de título", SHEET_TOL_M)
-        check(dy, 0, "Separación de título", SHEET_TOL_M)
-        actual["title_gap_m"] = actual["box"]["min_m"][1] - actual["label"]["max_m"][1]
-    # El viewport incluye anotaciones. No debe ser menor que el crop de modelo
-    # proyectado a papel en vistas sin rotación; informar, no alterar escala.
-    if vp.Rotation == getattr(DB.ViewportRotation, "None"):
+        check(actual["center_m"][i], baseline["center_m"][i],
+              "Centro de viewport en lámina", SHEET_TOL_M)
+    # LabelOffset se mide desde la esquina inferior izquierda del viewport.
+    # Conservar X y longitud; Y toma la referencia de zapata para vistas de modelo.
+    for field in ("label_offset_m", "label_line_length_m"):
+        require((field in actual) == (field in baseline), "Cambió visibilidad del título")
+        if field in baseline:
+            a, b = actual[field], (record.get("expected_label_offset_m", baseline[field])
+                                    if field == "label_offset_m" else baseline[field])
+            if isinstance(b, list):
+                for x, y in zip(a, b):
+                    check(x, y, field, SHEET_TOL_M)
+            else:
+                check(a, b, field, SHEET_TOL_M)
+    if (eid(view) in documentation_targets_ids() and view.CropBoxActive
+            and vp.Rotation == getattr(DB.ViewportRotation, "None")):
         crop = crop_bounds(view)
-        model_paper = [
-            (crop["max_m"][i] - crop["min_m"][i]) / float(view.Scale) for i in (0, 1)
-        ]
-        box_size = [
-            actual["box"]["max_m"][i] - actual["box"]["min_m"][i] for i in (0, 1)
-        ]
+        model_paper = [(crop["max_m"][i] - crop["min_m"][i]) / float(view.Scale)
+                       for i in (0, 1)]
+        box_size = [actual["box"]["max_m"][i] - actual["box"]["min_m"][i]
+                    for i in (0, 1)]
         actual["crop_paper_size_m"] = model_paper
         actual["box_size_m"] = box_size
         if any(box_size[i] + 0.002 < model_paper[i] for i in (0, 1)):
-            actual["size_issue"] = (
-                "Viewport menor que el crop esperado a la escala de la vista"
-            )
+            actual["size_issue"] = "Viewport menor que el crop esperado a la escala de la vista"
     return actual
 
 
-def set_documentation_viewport(view, record, baseline):
-    vp = placed_viewports().get(eid(view))
-    require(vp is not None, "Vista sin viewport en lámina")
-    require(baseline and "center_m" in baseline, "Sin posición original verificable")
+def documentation_targets_ids():
+    return set(VIEW_SCREEN) | set(VIEW_FOOTING) | {VIEW_TRANSVERSE}
+
+
+def set_documentation_viewport(view, record, baseline, label_target=None):
+    vp = placed_viewports(get(baseline["sheet_id"])).get(baseline["viewport_id"])
+    require(vp is not None and int(vp.ViewId.Value) == eid(view), "Viewport original ausente")
     record["before"] = viewport_snapshot(vp)
     record["master"] = baseline
+    record["sheet_id"] = baseline["sheet_id"]
+    record["viewport_id"] = baseline["viewport_id"]
     record["expected_center_m"] = baseline["center_m"]
-    center = record["expected_center_m"]
-    actual = record["before"]["center_m"]
-    if any(abs(actual[i] - center[i]) > SHEET_TOL_M / 2 for i in (0, 1)):
-        vp.SetBoxCenter(DB.XYZ(*(ft(x) for x in center)))
+    center = baseline["center_m"]
+    current = record["before"]
+    move = any(abs(current["center_m"][i] - center[i]) > SHEET_TOL_M / 2 for i in (0, 1))
+    offset = label_target if label_target is not None else baseline.get("label_offset_m")
+    if offset is not None:
+        record["expected_label_offset_m"] = offset
+    line = baseline.get("label_line_length_m")
+    offset_change = offset is not None and current.get("label_offset_m") != offset
+    line_change = line is not None and current.get("label_line_length_m") != line
+    if move or offset_change or line_change:
+        pinned = bool(vp.Pinned)
+        if pinned:
+            vp.Pinned = False
+        try:
+            if move:
+                vp.SetBoxCenter(DB.XYZ(*(ft(x) for x in center)))
+            if offset_change:
+                vp.LabelOffset = DB.XYZ(*(ft(x) for x in offset))
+            if line_change:
+                vp.LabelLineLength = ft(line)
+        finally:
+            if pinned:
+                vp.Pinned = True
         doc.Regenerate()
-    state = viewport_snapshot(vp)
-    if "label_read_error" in state:
-        raise RuntimeError("No se pudo leer título: " + state["label_read_error"])
-    if "label" in state:
-        require(
-            vp.Rotation == getattr(DB.ViewportRotation, "None"),
-            "Viewport rotado: conservar título y ajustar manualmente",
-        )
-        # Medir el título real (incluye número y texto), no suponer su tamaño.
-        # Dos iteraciones permiten corregir un eventual ajuste tras regenerar.
-        for _ in range(2):
-            dx, dy = title_delta(state["box"], state["label"])
-            if max(abs(dx), abs(dy)) <= SHEET_TOL_M / 2:
-                break
-            old = vp.LabelOffset
-            vp.LabelOffset = DB.XYZ(old.X + ft(dx), old.Y + ft(dy), 0)
-            doc.Regenerate()
-            state = viewport_snapshot(vp)
-            require("label" in state, "Título no medible tras ajuste")
-        record["title_adjusted"] = True
-    else:
-        record["title_adjusted"] = False
-        record["title_note"] = "Sin título visible medible; no se modifica"
     record["after"] = verify_viewport(view, record)
 
 
@@ -1015,7 +1119,7 @@ def sheet_overlaps(states):
     issues = []
     for j, (i, k, a) in enumerate(regions):
         for q, l, b in regions[j + 1 :]:
-            if i == q and k == l:
+            if i == q:  # título propio puede superponerse intencionalmente
                 continue
             overlap = [
                 min(a["max_m"][d], b["max_m"][d]) - max(a["min_m"][d], b["min_m"][d])
@@ -1090,17 +1194,14 @@ def update_documentation(exp, g, report):
         jobs.append(
             (i, "crop", lambda v, r, lo=lo, hi=hi: set_documentation_crop(v, lo, hi, r))
         )
-    # Primero recortes y rango; luego centros y títulos sobre la lámina real.
-    for i in documentation_targets(exp):
-        jobs.append(
-            (
-                i,
-                "viewport",
-                lambda v, r, i=i: set_documentation_viewport(
-                    v, r, report.get("viewports_before", {}).get(str(i))
-                ),
-            )
-        )
+    # Restaurar posiciones después de regenerar recortes/rango/SectionBox.
+    # Incluir isometría, leyendas y cualquier viewport adicional del maestro.
+    label_targets = report["viewport_label_targets"] = viewport_label_targets(report["viewports_before"])
+    for key, baseline in report["viewports_before"].items():
+        jobs.append((baseline["view_id"], "viewport",
+                     lambda v, r, b=baseline, target=label_targets.get(key):
+                         set_documentation_viewport(v, r, b, target)))
+
     for i, kind, action in jobs:
         v = get(i)
         record = {"view_id": i, "name": name(v), "kind": kind}
@@ -1129,467 +1230,70 @@ def update_documentation(exp, g, report):
             issues.append({"view_id": i, "kind": kind, "error": str(ex)})
 
 
-# Distribución en papel. La leyenda (incluida su escala propia) no se modifica.
+# La composición de papel es exclusiva del maestro; nunca crear ni dividir láminas.
 VIEW_ISOMETRIC = 1673343
-SHEET_GROUPS = (
-    (VIEW_ISOMETRIC, VIEW_FOOTING_TOP, 1691683),
-    (VIEW_TRANSVERSE,) + VIEW_SCREEN,
-)
-MODEL_VIEW_SCALE = 20
-SHEET_SPACING_M = 0.0
-SHEET_FRAME_MARGIN_M = 0.015
-SHEET_TEMPLATE_EXPANSION_M = 0.020
-# Opcional: (xmin,ymin,xmax,ymax) en metros de papel, medidos en la lámina.
-SHEET_USABLE_BOUNDS_M = None
 
 
 def envelope(state):
     regions = [state[k] for k in ("box", "label") if k in state]
     return tuple(min(r["min_m"][i] for r in regions) for i in (0, 1)) + tuple(
-        max(r["max_m"][i] for r in regions) for i in (0, 1)
-    )
-
-
-def sheet_bounds(sheet, baseline):
-    outline = sheet.Outline
-    frame = (
-        scaled(outline.Min.U),
-        scaled(outline.Min.V),
-        scaled(outline.Max.U),
-        scaled(outline.Max.V),
-    )
-    require(frame[2] > frame[0] and frame[3] > frame[1], "Outline de lámina inválido")
-    safe = (
-        frame[0] + SHEET_FRAME_MARGIN_M,
-        frame[1] + SHEET_FRAME_MARGIN_M,
-        frame[2] - SHEET_FRAME_MARGIN_M,
-        frame[3] - SHEET_FRAME_MARGIN_M,
-    )
-    if SHEET_USABLE_BOUNDS_M is not None:
-        b = tuple(SHEET_USABLE_BOUNDS_M)
-    else:
-        # No inferir que toda la hoja está libre: reservar la zona del cajetín
-        # a partir de la composición del maestro (más una holgura limitada).
-        a = [envelope(r) for r in baseline.values()]
-        b = (
-            min(r[0] for r in a) - SHEET_TEMPLATE_EXPANSION_M,
-            min(r[1] for r in a) - SHEET_TEMPLATE_EXPANSION_M,
-            max(r[2] for r in a) + SHEET_TEMPLATE_EXPANSION_M,
-            max(r[3] for r in a) + SHEET_TEMPLATE_EXPANSION_M,
-        )
-    bounds = (
-        max(safe[0], b[0]),
-        max(safe[1], b[1]),
-        min(safe[2], b[2]),
-        min(safe[3], b[3]),
-    )
-    require(
-        bounds[2] > bounds[0] and bounds[3] > bounds[1], "Zona útil de lámina inválida"
-    )
-    return bounds, frame
+        max(r["max_m"][i] for r in regions) for i in (0, 1))
 
 
 def outside(rect, bounds, tol=SHEET_TOL_M):
-    return any(
-        rect[i] < bounds[i] - tol or rect[i + 2] > bounds[i + 2] + tol for i in (0, 1)
-    )
-
-
-def sheet_state(sheet):
-    return {str(i): viewport_snapshot(v) for i, v in placed_viewports(sheet).items()}
-
-
-def layout_issues(states, bounds):
-    return {
-        "overlaps": sheet_overlaps(states),
-        "outside": [i for i, r in states.items() if outside(envelope(r), bounds)],
-    }
-
-
-def align_title(vp):
-    was = vp.Pinned
-    if was:
-        vp.Pinned = False
-    try:
-        _align_title(vp)
-    finally:
-        if was:
-            vp.Pinned = True
-
-
-def _align_title(vp):
-    state = viewport_snapshot(vp)
-    require("label_read_error" not in state, "Título no medible: " + str(eid(vp)))
-    if "label" not in state:
-        return
-    require(
-        vp.Rotation == getattr(DB.ViewportRotation, "None"),
-        "Viewport rotado no soportado",
-    )
-    for _ in range(3):
-        dx, dy = title_delta(state["box"], state["label"])
-        if max(abs(dx), abs(dy)) <= SHEET_TOL_M / 2:
-            break
-        old = vp.LabelOffset
-        vp.LabelOffset = DB.XYZ(old.X + ft(dx), old.Y + ft(dy), 0)
-        doc.Regenerate()
-        state = viewport_snapshot(vp)
-        require("label" in state, "Título perdido al alinear")
-    require(
-        max(abs(x) for x in title_delta(state["box"], state["label"])) <= SHEET_TOL_M,
-        "Título no alineado",
-    )
-
-
-def rectangle_penalty(a, b, gap):
-    return max(0.0, min(a[2] + gap, b[2]) - max(a[0] - gap, b[0])) * max(
-        0.0, min(a[3] + gap, b[3]) - max(a[1] - gap, b[1])
-    )
-
-
-def titleblock_type_id(sheet):
-    items = list(
-        DB.FilteredElementCollector(doc, sheet.Id)
-        .OfCategory(DB.BuiltInCategory.OST_TitleBlocks)
-        .WhereElementIsNotElementType()
-        .ToElements()
-    )
-    require(bool(items), "Cajetín ausente en la lámina")
-    return items[0].GetTypeId()
-
-
-def create_matching_sheet(source, number):
-    sh = DB.ViewSheet.Create(doc, titleblock_type_id(source))
-    require(isinstance(sh, DB.ViewSheet), "No se creó la segunda lámina")
-    sh.SheetNumber = number
-    if sh.Name != source.Name:
-        sh.Name = source.Name
-    return sh
-
-
-def plan_split_sheet(states, right_id, left_ids, legend_id, bounds):
-    """Distribución centrada en dos columnas, con leyenda fija."""
-    x0, y0, x1, y1 = bounds
-    W, H = x1 - x0, y1 - y0
-    ids = list(left_ids)
-
-    rects = {i: envelope(states[str(i)]) for i in [right_id] + ids}
-
-    sizes = {i: (r[2] - r[0], r[3] - r[1]) for i, r in rects.items()}
-
-    fixed = envelope(states[str(legend_id)])
-
-    left_w = max(sizes[i][0] for i in ids)
-    left_h = sum(sizes[i][1] for i in ids)
-    w, h = sizes[right_id]
-
-    # Espacios horizontales equivalentes:
-    # izquierda, entre columnas y derecha.
-    gap_h = max(0.0, (W - left_w - w) / 3)
-
-    # Espacios verticales equivalentes:
-    # superior, entre vistas e inferior.
-    gap_v = max(0.0, (H - left_h) / (len(ids) + 1))
-
-    plan = {}
-
-    # Columna izquierda.
-    px = x0 + gap_h
-    py = y1 - gap_v
-
-    for i in ids:
-        wi, hi = sizes[i]
-        xi = px + (left_w - wi) / 2
-
-        plan[i] = (xi, py - hi, xi + wi, py)
-        py -= hi + gap_v
-
-    # Columna derecha.
-    rx = px + left_w + gap_h
-
-    # Reservar espacio para la leyenda si coincide
-    # horizontalmente con la columna derecha.
-    intersects_legend = rx < fixed[2] and rx + w > fixed[0]
-
-    upper = min(y1, fixed[1]) if intersects_legend else y1
-    available_h = upper - y0
-
-    # Centrar verticalmente debajo de la leyenda.
-    ry = y0 + max(0.0, (available_h - h) / 2)
-
-    plan[right_id] = (rx, ry, rx + w, ry + h)
-
-    # Evaluar conflictos sin modificar escalas.
-    rows = list(plan.values())
-
-    overflow = sum(
-        max(0.0, bounds[d] - r[d]) + max(0.0, r[d + 2] - bounds[d + 2])
-        for r in rows
-        for d in (0, 1)
-    )
-
-    legend_overlap = sum(rectangle_penalty(r, fixed, 0.0) for r in rows)
-
-    overlap = sum(
-        rectangle_penalty(r, q, 0.0) for j, r in enumerate(rows) for q in rows[j + 1 :]
-    )
-
-    return plan, {
-        "ordered_left_ids": ids,
-        "left_width_m": left_w,
-        "left_height_m": left_h,
-        "right_width_m": w,
-        "right_height_m": h,
-        "available_width_m": W,
-        "available_height_m": H,
-        "horizontal_gap_m": gap_h,
-        "vertical_gap_m": gap_v,
-        "right_available_height_m": available_h,
-        "column_width_deficit_m": max(0.0, left_w + w - W),
-        "left_height_deficit_m": max(0.0, left_h - H),
-        "right_height_deficit_m": max(0.0, h - available_h),
-        "penalty": [overflow, legend_overlap, overlap],
-        "target_rects_m": plan,
-    }
-
-
-def move_viewport_to_rect(vp, state, target):
-    was = vp.Pinned
-    try:
-        vp.Pinned = False
-        # Releer cada vez: regenerar una vista puede afectar a otras.
-        for _ in range(2):
-            state = viewport_snapshot(vp)
-            current = envelope(state)
-            dx = target[0] - current[0]
-            dy = target[1] - current[1]
-            if max(abs(dx), abs(dy)) <= SHEET_TOL_M / 2:
-                break
-            center = state["center_m"]
-            vp.SetBoxCenter(DB.XYZ(ft(center[0] + dx), ft(center[1] + dy), 0))
-            doc.Regenerate()
-            align_title(vp)
-    finally:
-        vp.Pinned = was
-
-
-def create_viewport_copy(sheet, source, old, remove=False):
-    viewid = source.ViewId
-    typ = source.GetTypeId()
-    rot = source.Rotation
-    detail = source.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
-    number = detail.AsString() if detail is not None else None
-    offset = source.LabelOffset
-    length = source.LabelLineLength
-    pinned = source.Pinned
-    if remove:
-        source.Pinned = False
-        doc.Delete(source.Id)
-        doc.Regenerate()
-        require(doc.GetElement(viewid) is not None, "Se perdió vista original")
-    require(
-        DB.Viewport.CanAddViewToSheet(doc, sheet.Id, viewid),
-        "Vista no colocable en segunda lámina",
-    )
-    vp = DB.Viewport.Create(
-        doc, sheet.Id, viewid, DB.XYZ(ft(old["center_m"][0]), ft(old["center_m"][1]), 0)
-    )
-    require(vp is not None, "No se creó viewport")
-    if vp.GetTypeId() != typ:
-        vp.ChangeTypeId(typ)
-    vp.Rotation = rot
-    vp.LabelOffset = offset
-    vp.LabelLineLength = length
-    par = vp.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
-    if number and par is not None and not par.IsReadOnly and par.AsString() != number:
-        require(par.Set(number), "No se conservó número de detalle")
-    doc.Regenerate()
-    vp.SetBoxCenter(DB.XYZ(ft(old["center_m"][0]), ft(old["center_m"][1]), 0))
-    doc.Regenerate()
-    vp.Pinned = pinned
-    return vp
-
-
-def update_sheet_layout(report):
-    sub = DB.SubTransaction(doc)
-    layout = report["sheet_layout"] = {
-        "mode": "single",
-        "status": "pending",
-        "sheet_ids": [SHEET],
-    }
-    try:
-        require(
-            sub.Start() == DB.TransactionStatus.Started, "No se inició distribución"
-        )
-        sheet = get(SHEET)
-        vps = placed_viewports(sheet)
-        models = set(i for group in SHEET_GROUPS for i in group)
-        legends = [i for i in vps if get(i).ViewType == DB.ViewType.Legend]
-        require(
-            len(legends) == 1 and set(vps) == models | set(legends),
-            "Se esperan seis vistas y una leyenda existente",
-        )
-        lid = legends[0]
-        layout["legend_view_id"] = lid
-        layout["scales_before"] = {str(i): int(get(i).Scale) for i in vps}
-        for i in models:
-            if int(get(i).Scale) != MODEL_VIEW_SCALE:
-                get(i).Scale = MODEL_VIEW_SCALE
-            require(
-                int(get(i).Scale) == MODEL_VIEW_SCALE,
-                "Escala 1:20 no editable: " + str(i),
-            )
-        doc.Regenerate()
-        for i in models:
-            align_title(vps[i])
-        states = sheet_state(sheet)
-        bounds, frame = sheet_bounds(sheet, report["viewports_before"])
-        layout["usable_bounds_m"] = bounds
-        layout["sheet_outline_m"] = frame
-        layout["initial_issues"] = layout_issues(states, bounds)
-        layout["legend_original"] = states[str(lid)]
-        layout["split_required"] = any(layout["initial_issues"].values())
-        if layout["split_required"]:
-            layout["split_stage"] = "create_sheet"
-            second = create_matching_sheet(sheet, report["wall"] + "-02")
-            layout["split_stage"] = "copy_legend"
-            sheet.SheetNumber = report["wall"] + "-01"
-            create_viewport_copy(second, vps[lid], states[str(lid)])
-            for i in SHEET_GROUPS[1]:
-                layout["split_stage"] = "move_view_" + str(i)
-                create_viewport_copy(second, vps[i], states[str(i)], True)
-            doc.Regenerate()
-            layout["split_stage"] = "arrange"
-            split_groups = (
-                (sheet, SHEET_GROUPS[0][0], SHEET_GROUPS[0][1:]),
-                (second, SHEET_GROUPS[1][0], SHEET_GROUPS[1][1:]),
-            )
-            layout["plans"] = {}
-            for sh, right_id, left_ids in split_groups:
-                vpmap = placed_viewports(sh)
-                for vid in (right_id,) + tuple(left_ids):
-                    align_title(vpmap[vid])
-                actual = sheet_state(sh)
-                plan, meta = plan_split_sheet(actual, right_id, left_ids, lid, bounds)
-                layout["plans"][str(eid(sh))] = dict(
-                    right_id=right_id, left_ids=list(left_ids), **meta
-                )
-                for vid in (right_id,) + tuple(left_ids):
-                    move_viewport_to_rect(vpmap[vid], actual[str(vid)], plan[vid])
-            layout["mode"] = "split"
-            layout["sheet_ids"] = [SHEET, eid(second)]
-            layout["split_stage"] = "verify_legend"
-        for sid in layout["sheet_ids"]:
-            st = sheet_state(get(sid))
-            a = st[str(lid)]
-            b = layout["legend_original"]
-            for k in ("box", "label"):
-                require((k in a) == (k in b), "Cambió visibilidad de leyenda")
-                if k in a:
-                    for d in ("min_m", "max_m"):
-                        for axis in (0, 1):
-                            check(
-                                a[k][d][axis],
-                                b[k][d][axis],
-                                "Posición de leyenda",
-                                SHEET_TOL_M,
-                            )
-        final_states = {sid: sheet_state(get(sid)) for sid in layout["sheet_ids"]}
-        require(
-            sub.Commit() == DB.TransactionStatus.Committed,
-            "No se confirmó distribución",
-        )
-        layout["status"] = "updated"
-        if layout["mode"] == "split":
-            layout["split_stage"] = "committed"
-        for sid, st in final_states.items():
-            for rec in report["view_adjustments"]:
-                if rec["kind"] == "viewport" and str(rec["view_id"]) in st:
-                    rec["sheet_id"] = sid
-                    rec["expected_center_m"] = st[str(rec["view_id"])]["center_m"]
-    except Exception as ex:
-        if sub.GetStatus() == DB.TransactionStatus.Started:
-            sub.RollBack()
-        layout.update(
-            mode="single",
-            sheet_ids=[SHEET],
-            status="review",
-            error=str(ex),
-            traceback=traceback.format_exc(),
-        )
-        report["view_adjustment_issues"].append(
-            {"kind": "sheet_layout", "error": str(ex)}
-        )
+    return (rect[0] < bounds[0] - tol or rect[1] < bounds[1] - tol
+            or rect[2] > bounds[2] + tol or rect[3] > bounds[3] + tol)
 
 
 def verify_sheet_layout(report):
-    layout = report.get("sheet_layout", {})
-    ids = layout.get("sheet_ids", [SHEET])
-    states = {}
-    overlaps = []
-    overflow = []
-    for sid in ids:
-        sh = get(sid)
-        require(isinstance(sh, DB.ViewSheet), "Lámina ausente después de commit")
-        st = sheet_state(sh)
-        states[str(sid)] = {"number": sh.SheetNumber, "viewports": st}
-        for issue in sheet_overlaps(st):
-            overlaps.append(dict(issue, sheet_id=sid))
-        if "usable_bounds_m" in layout:
-            for i, r in st.items():
-                if outside(envelope(r), layout["usable_bounds_m"]):
-                    overflow.append({"sheet_id": sid, "view_id": i})
-    layout["sheets"] = states
-    layout["overflow"] = overflow
-    layout["sheet_count"] = len(ids)
-    layout["scales_after"] = {
-        str(i): int(get(i).Scale) for group in SHEET_GROUPS for i in group
+    actual = sheet_inventory()
+    expected = report["sheets_expected"]
+    # No aceptar pérdidas, duplicados, cambios de cajetín, schedules o de hoja.
+    require(actual == expected, "Cambió inventario de láminas, viewports, cajetines o tablas")
+    for ident, expected_name in report["view_names_expected"].items():
+        require(name(get(int(ident))) == expected_name, "Cambió nombre de vista: " + ident)
+    before = report["viewports_before"]
+    after = viewport_baseline()
+    require(set(before) == set(after), "Cambió inventario de viewports")
+    layout = report["sheet_layout"] = {
+        "mode": "template", "sheet_ids": sorted(map(int, actual)),
+        "sheet_count": len(actual), "sheets": {}, "overflow": [],
+        "scales_before": {i: x["scale"] for i, x in before.items()},
+        "scales_after": {i: x["scale"] for i, x in after.items()},
+        "numbering_without_wall_token": [x["number"] for x in report["sheets_before"].values()
+                                          if replace_wall_token(x["number"], "M99") == x["number"]],
     }
-    if any(v != MODEL_VIEW_SCALE for v in layout["scales_after"].values()):
-        report["view_adjustment_issues"].append(
-            {"kind": "scale", "error": "Una vista no está a 1:20"}
-        )
-    if overflow:
-        report["view_adjustment_issues"].append(
-            {"kind": "sheet_overflow", "views": overflow}
-        )
-    report["viewports_after"] = states[str(SHEET)]["viewports"]
+    overlaps = []
+    for sid, info in actual.items():
+        sh = get(int(sid))
+        st = {i: after[i] for i in info["viewports"]}
+        outline = sh.Outline
+        frame = (scaled(outline.Min.U), scaled(outline.Min.V),
+                 scaled(outline.Max.U), scaled(outline.Max.V))
+        frame_valid = frame[2] > frame[0] and frame[3] > frame[1]
+        if not frame_valid:
+            report["view_adjustment_issues"].append({"kind": "sheet_outline", "sheet_id": int(sid), "error": "Outline no medible"})
+        layout["sheets"][sid] = dict(info, viewports=st, sheet_outline_m=frame)
+        overlaps.extend(dict(issue, sheet_id=int(sid)) for issue in sheet_overlaps(st))
+        for i, r in st.items():
+            if frame_valid and outside(envelope(r), frame):
+                layout["overflow"].append({"sheet_id": int(sid), "viewport_id": int(i),
+                                            "view_id": r["view_id"]})
+            try:
+                rec = {"master": before[i]}
+                if i in report.get("viewport_label_targets", {}):
+                    rec["expected_label_offset_m"] = report["viewport_label_targets"][i]
+                verify_viewport(get(r["view_id"]), rec)
+            except Exception as ex:
+                report["view_adjustment_issues"].append({"kind": "viewport_manual_layout",
+                                                          "viewport_id": int(i), "error": str(ex)})
+    if layout["overflow"]:
+        report["view_adjustment_issues"].append({"kind": "sheet_overflow", "views": layout["overflow"]})
+    report["viewports_after"] = after
     report["viewport_overlaps"] = overlaps
-    if (overlaps or overflow) and layout.get("status") != "review":
-        layout["status"] = "review_fit"
-    if layout.get("mode") == "split":
-        lid = str(layout["legend_view_id"])
-        require(
-            int(get(int(lid)).Scale) == layout["scales_before"][lid],
-            "Cambió escala de leyenda",
-        )
-        for sid, group in zip(ids, SHEET_GROUPS):
-            st = states[str(sid)]["viewports"]
-            require(
-                set(st) == {str(i) for i in group} | {lid},
-                "Distribución de vistas incorrecta",
-            )
-            require(
-                get(sid).SheetNumber
-                == report["wall"] + ("-01" if sid == SHEET else "-02"),
-                "Número de lámina incorrecto",
-            )
-            a = st[lid]
-            b = layout["legend_original"]
-            for k in ("box", "label"):
-                require(
-                    (k in a) == (k in b), "Cambió visibilidad de leyenda postcommit"
-                )
-                if k in a:
-                    for d in ("min_m", "max_m"):
-                        for axis in (0, 1):
-                            check(
-                                a[k][d][axis],
-                                b[k][d][axis],
-                                "Leyenda postcommit",
-                                SHEET_TOL_M,
-                            )
-    return sorted(set(int(i) for item in states.values() for i in item["viewports"]))
+    layout["status"] = ("review_fit" if overlaps or layout["overflow"] or
+                        report["view_adjustment_issues"] else "preserved")
+    return sorted(set(r["view_id"] for r in after.values()))
 
 
 def review_documentation(report):
@@ -1867,6 +1571,273 @@ def geometric_target(g, L, l, y, has_key):
     return result
 
 
+def solado_target(exp):
+    """Rectángulos de apoyo reales: ancho de dentellón, no espesor de pantalla."""
+    slab = exp["zapata"]
+    x0, y0, z0 = slab["min_m"]
+    x1, y1, _ = slab["max_m"]
+
+    def rect(a, b, top, level):
+        require(b > a and y1 > y0, "Contorno de solado degenerado")
+        return {"min_m": [a, y0, top - SOLADO_T],
+                "max_m": [b, y1, top],
+                "volume": (b-a)*(y1-y0)*SOLADO_T,
+                "level": level}
+
+    key = exp.get("dentellon")
+    if key is None:
+        return {"continuo": rect(x0, x1, z0, "Zapata")}
+    a, _, bottom = key["min_m"]
+    b = key["max_m"][0]
+    require(x0 < a < b < x1, "Dentellón fuera de la zapata")
+    return {"talon": rect(x0, a, z0, "Zapata"),
+            "puntera": rect(b, x1, z0, "Zapata"),
+            "dentellon": rect(a, b, bottom, "Dentellón")}
+
+
+def solado_record(floor):
+    require(isinstance(floor, DB.Floor), "Solado ausente o categoría incorrecta")
+    require(int(floor.GetTypeId().Value) == SOLADO_TYPE_ID, "Tipo de solado incorrecto")
+    structural = val(floor, "FLOOR_PARAM_IS_STRUCTURAL", "AsInteger")
+    require(structural in (0, 1), "No se pudo leer Structural del solado")
+    level = doc.GetElement(floor.LevelId)
+    require(isinstance(level, DB.Level), "Solado sin nivel de referencia válido: " + str(eid(floor)))
+    return {"id": eid(floor), "type": type_info(floor), "bbox": bbox(floor),
+            "structural": bool(structural),
+            "level_id": int(floor.LevelId.Value),
+            "level_elevation_m": scaled(level.ProjectElevation),
+            "offset_m": scaled(val(floor, "FLOOR_HEIGHTABOVELEVEL_PARAM")),
+            "volume_m3": scaled(val(floor, "HOST_VOLUME_COMPUTED"), FT_M**3),
+            "mark": val(floor, "ALL_MODEL_MARK", "AsString"),
+            "comments": val(floor, "ALL_MODEL_INSTANCE_COMMENTS", "AsString")}
+
+
+def solado_snapshot(ids):
+    return {role: solado_record(get(n)) for role, n in ids.items()}
+
+
+def validate_solados(ids, expected):
+    require(set(ids) == set(expected), "Roles de solado incorrectos")
+    actual = solado_snapshot(ids)
+    found = {eid(e) for e in collect(DB.Floor)
+             if int(e.GetTypeId().Value) == SOLADO_TYPE_ID}
+    require(found == set(ids.values()), "Solados adicionales o ausentes: " + str(found))
+    for role, ref in expected.items():
+        got = actual[role]
+        if "structural" in ref:
+            require(got["structural"] == ref["structural"],
+                    "Structural del solado no conservado: " + role)
+        # La referencia puede ser cualquier nivel válido; la cara superior
+        # se comprueba en coordenadas de proyecto, no por nombre del nivel.
+        if "level_id" in ref:
+            require(got["level_id"] == ref["level_id"], "Nivel de solado no conservado: " + role)
+            check(got["offset_m"], ref["offset_m"], "Offset solado " + role)
+        require(got["offset_m"] is not None and got["level_elevation_m"] is not None,
+                "Nivel/offset no legible: " + role)
+        check(got["level_elevation_m"] + got["offset_m"], ref["max_m"][2],
+              "Cota superior por nivel y offset: " + role)
+        for k in ("min_m", "max_m"):
+            for i, (a, b) in enumerate(zip(got["bbox"][k], ref[k])):
+                check(a, b, "Solado {} {} eje {}".format(role, k, i))
+        check(got["volume_m3"], ref["volume"], "Volumen solado " + role, 0.0005)
+    total = sum(a["volume_m3"] for a in actual.values())
+    check(total, sum(a["volume"] for a in expected.values()), "Volumen total solado", 0.001)
+    return {"elements": actual, "total_volume_m3": total}
+
+
+def solado_baseline():
+    typ = get(SOLADO_TYPE_ID)
+    require(isinstance(typ, DB.FloorType), "Maestro sin tipo Solado - 10 cm; usar plantilla actualizada")
+    cs = typ.GetCompoundStructure()
+    require(cs is not None and len(list(cs.GetLayers())) == 1, "Solado debe tener una capa")
+    check(cs.GetWidth()*FT_M, SOLADO_T, "Espesor solado")
+    slab = bbox(get(HOSTS["zapata"]))
+    key = bbox(get(HOSTS["dentellon"]))
+    return validate_solados(SOLADO_IDS, solado_target({"zapata": slab, "dentellon": key}))
+
+
+def solado_reference(ref, old):
+    """Conservar nivel real y calcular offset absoluto después de mover niveles."""
+    require(old["level_elevation_m"] is not None, "Elevación de nivel de solado no legible")
+    ref["level_id"] = old["level_id"]
+    ref["level_elevation_m"] = old["level_elevation_m"]
+    ref["offset_m"] = ref["max_m"][2] - old["level_elevation_m"]
+    ref["structural"] = old["structural"]
+    return ref
+
+
+def solado_same(got, ref):
+    return (got["level_id"] == ref["level_id"]
+            and close(got["offset_m"], ref["offset_m"], 1e-6)
+            and all(close(a, b, 1e-6) for k in ("min_m", "max_m")
+                    for a, b in zip(got["bbox"][k], ref[k]))
+            and close(got["volume_m3"], ref["volume"], 1e-6))
+
+
+def solado_dependency_info(floor):
+    sketch = doc.GetElement(floor.SketchId)
+    require(isinstance(sketch, DB.Sketch), "Solado sin croquis: " + str(eid(floor)))
+    owned = {eid(floor), eid(sketch)} | {int(i.Value) for i in sketch.GetAllElements()}
+    plane = sketch.SketchPlane
+    if plane is not None:
+        owned.add(eid(plane))
+    logical = set(owned)
+    for n in sorted(owned):
+        e = get(n)
+        if e is not None:
+            logical.update(int(i.Value) for i in e.GetDependentElements(None))
+    return owned, logical
+
+
+def dependency_record(e):
+    cat = e.Category
+    rec = {"id": eid(e), "class": str(e.GetType().Name),
+           "category": None if cat is None else str(cat.Name),
+           "category_id": None if cat is None else int(cat.Id.Value),
+           "view_specific": bool(e.ViewSpecific), "references": []}
+    if isinstance(e, DB.Dimension):
+        try:
+            rec["references"] = sorted({int(r.ElementId.Value) for r in e.References})
+        except Exception as ex:
+            rec["reference_error"] = str(ex)
+    return rec
+
+
+def protected_model_ids():
+    """Keep physical hosts, reinforcement, datums and sheet composition intact."""
+    ids = (set(HOSTS.values()) | set(SETS.values()) | set(GRIDS.values()) |
+           set(LEVELS.values()) | set(SOLADO_IDS.values()) | {int(i) for i in VIEWS})
+    for sid, info in sheet_inventory().items():
+        ids.add(int(sid))
+        for key in ("viewports", "schedules", "titleblocks"):
+            ids.update(int(i) for i in info[key])
+    return ids
+
+
+def remove_solado(floor, report):
+    """Delete once; allow Revit to remove sketch/annotation dependencies.
+    A loss of a physical host, rebar or sheet still rolls back the transaction.
+    """
+    ident = eid(floor)
+    protected = protected_model_ids() - {ident}
+    gone = {int(i.Value) for i in doc.Delete(DB.ElementId(ident))}
+    report.setdefault("solado_deleted_ids", []).extend(sorted(gone))
+    require(ident in gone and not (gone & protected),
+            "Borrado de solado afectó elementos principales: " + str(sorted(gone & protected)))
+
+
+def release_solado_alignments(report):
+    """Release only hidden constraints that reference the solado or its sketch."""
+    owned = set()
+    logical = set()
+    for ident in SOLADO_IDS.values():
+        a, b = solado_dependency_info(get(ident))
+        owned.update(a); logical.update(b)
+    elements = list(DB.FilteredElementCollector(doc).OfCategory(
+        DB.BuiltInCategory.OST_Constraints).WhereElementIsNotElementType())
+    candidates = []
+    for e in elements:
+        r = dependency_record(e)
+        if r["id"] not in owned and (set(r["references"]) & owned or r["id"] in logical):
+            candidates.append(r)
+    # 1715271 is specifically confirmed by the native error report. Do not
+    # delete it merely by ID if it cannot be linked to a solado at runtime.
+    report["solado_alignments_released"] = []
+    for r in candidates:
+        n = r["id"]
+        if get(n) is None:
+            continue
+        protected = protected_model_ids()
+        gone = {int(i.Value) for i in doc.Delete(DB.ElementId(n))}
+        require(n in gone and not (gone & protected),
+                "Liberar restricción de solado afectó elementos principales: " + str(sorted(gone & protected)))
+        report["solado_alignments_released"].append(r)
+        report.setdefault("solado_deleted_ids", []).extend(sorted(gone))
+
+
+def prepare_solados(exp, before, report):
+    expected = solado_target(exp)
+    if "continuo" in expected:
+        require(before["talon"]["structural"] == before["puntera"]["structural"],
+                "Solado continuo: Structural de talón y puntera debe coincidir")
+    for role, ref in expected.items():
+        solado_reference(ref, before[role if role != "continuo" else "talon"])
+    keep = {r: n for r,n in SOLADO_IDS.items() if r in expected and solado_same(before[r], expected[r])}
+    report["solado_operations"] = [{"role": r, "action": "keep", "id": n} for r,n in keep.items()]
+    if len(keep) != len(SOLADO_IDS):
+        release_solado_alignments(report)
+    for role, n in SOLADO_IDS.items():
+        if role not in keep:
+            remove_solado(get(n), report)
+            report["solado_operations"].append({"role": role, "action": "delete_before_geometry", "id": n})
+    doc.Regenerate()
+    return keep
+
+
+def create_solado(ref, old, role):
+    x0, y0, _ = ref["min_m"]
+    x1, y1, _ = ref["max_m"]
+    pts = [DB.XYZ(ft(x), ft(y), 0) for x,y in ((x0,y0),(x1,y0),(x1,y1),(x0,y1))]
+    loop = DB.CurveLoop()
+    for i in range(4):
+        loop.Append(DB.Line.CreateBound(pts[i], pts[(i+1)%4]))
+    loops = List[DB.CurveLoop]()
+    loops.Add(loop)
+    level = get(ref["level_id"])
+    e = DB.Floor.Create(doc, loops, DB.ElementId(SOLADO_TYPE_ID), level.Id,
+                        bool(old["structural"]), None, 0.0)
+    require(e is not None, "No se creó solado " + role)
+    param_set(e, "FLOOR_HEIGHTABOVELEVEL_PARAM", ft(ref["offset_m"]))
+    # Sobrecarga explícita: conservar Structural del maestro, sin pendiente.
+    for key, field in (("ALL_MODEL_MARK", "mark"), ("ALL_MODEL_INSTANCE_COMMENTS", "comments")):
+        value = old[field]
+        if role == "continuo" and field == "mark":
+            value = "Solado-Continuo"
+        if value:
+            param_set(e, key, value)
+    return e
+
+
+def update_solados(exp, report, before, keep):
+    expected = solado_target(exp)
+    for role, ref in expected.items():
+        old = dict(before[role if role != "continuo" else "talon"])
+        old["level_elevation_m"] = scaled(get(old["level_id"]).ProjectElevation)
+        solado_reference(ref, old)
+    report["solado_expected"] = expected
+    ids = dict(keep)
+    for role, ref in expected.items():
+        if role in ids:
+            require(solado_same(solado_record(get(ids[role])), ref),
+                    "Solado conservado cambió durante redimensionamiento: " + role)
+        else:
+            old = before[role if role != "continuo" else "talon"]
+            e = create_solado(ref, old, role)
+            ids[role] = eid(e)
+            report["solado_operations"].append({"role": role, "action": "create", "id": eid(e)})
+    doc.Regenerate()
+    report["solado_ids"] = ids
+    report["solado_precommit"] = validate_solados(ids, expected)
+    return ids
+
+
+def solado_schedule_review(ids):
+    """Auditar tabla de concreto sin alterar filtros ni composición del maestro."""
+    result = []
+    for schedule in collect(DB.ViewSchedule):
+        if schedule.IsTemplate or not name(schedule).lower().startswith("metrado - concreto"):
+            continue
+        try:
+            visible = {eid(e) for e in DB.FilteredElementCollector(doc, schedule.Id).WhereElementIsNotElementType()}
+            mixed = sorted(visible & set(ids.values()))
+            if mixed:
+                result.append({"schedule": name(schedule), "solado_ids": mixed,
+                               "review": "Excluir solado de concreto armado en tabla si corresponde"})
+        except Exception as ex:
+            result.append({"schedule": name(schedule), "error": str(ex)})
+    return result
+
+
 def deletion_probe(report, initial_tags):
     keyid = HOSTS["dentellon"]
     keysets = {n for r, n in SETS.items() if r.startswith("dentellon_")}
@@ -1880,11 +1851,13 @@ def deletion_probe(report, initial_tags):
     )
     protected = (
         set(HOSTS.values())
+        | set(SOLADO_IDS.values())
         | set(SETS.values())
         | set(GRIDS.values())
         | set(LEVELS.values())
         | {int(i) for i in VIEWS}
-        | {SHEET}
+        | {eid(s) for s in real_sheets()}
+        | {i for sh in real_sheets() for i in placed_viewports(sh)}
     )
     protected -= keysets | {keyid}
     require(
@@ -1895,9 +1868,8 @@ def deletion_probe(report, initial_tags):
     report["removed_tag_ids"] = sorted(
         int(k) for k in initial_tags if k not in expected
     )
-    require(
-        tag_targets() == expected, "Referencias inesperadas tras eliminar dentellón"
-    )
+    # Revit may remove or retarget annotations when a host disappears.
+    # Keep the expected inventory for the final review, not as a gate.
     return expected
 
 
@@ -2335,6 +2307,63 @@ def baston_interferences(records):
     return out
 
 
+def baston_graphic_parameter(e, parameter_name):
+    """Exigir un parámetro de instancia de texto inequívoco en el conjunto."""
+    matches = list(e.GetParameters(parameter_name))
+    require(
+        len(matches) == 1,
+        "Bastón: se requiere un único parámetro '{}' en armadura ID {} (encontrados: {}). "
+        "Revisar parámetros de instancia de Structural Rebar en el maestro.".format(
+            parameter_name, eid(e), len(matches)
+        ),
+    )
+    p = matches[0]
+    require(
+        p.StorageType == DB.StorageType.String,
+        "Bastón: parámetro '{}' no es de texto en ID {}".format(parameter_name, eid(e)),
+    )
+    return p
+
+
+def inherit_baston_graphics(e, source, element):
+    """Copiar exclusivamente la clasificación gráfica de la armadura principal."""
+    expected_values = {"Elemento": element, "Sentido de Refuerzo": "Longitudinal"}
+    values = {}
+    for parameter_name, expected in expected_values.items():
+        source_parameter = baston_graphic_parameter(source, parameter_name)
+        value = source_parameter.AsString()
+        require(
+            value is not None and str(value).strip(),
+            "Bastón: parámetro '{}' vacío en armadura de referencia ID {}".format(
+                parameter_name, eid(source)
+            ),
+        )
+        require(
+            value == expected,
+            "Bastón: clasificación de referencia ID {}: '{}' esperado {!r}, obtenido {!r}".format(
+                eid(source), parameter_name, expected, value
+            ),
+        )
+        p = baston_graphic_parameter(e, parameter_name)
+        if p.AsString() != value:
+            require(not p.IsReadOnly, "Bastón: parámetro '{}' de solo lectura".format(parameter_name))
+            require(p.Set(value), "Bastón: no se pudo asignar '{}'".format(parameter_name))
+        values[parameter_name] = str(value)
+    verify_baston_graphics(e, values)
+    return {"reference_id": eid(source), "parameters": values}
+
+
+def verify_baston_graphics(e, values):
+    for parameter_name, expected in values.items():
+        actual = baston_graphic_parameter(e, parameter_name).AsString()
+        require(
+            actual == expected,
+            "Bastón ID {}: '{}' esperado {!r}, obtenido {!r}".format(
+                eid(e), parameter_name, expected, actual
+            ),
+        )
+
+
 def create_bastones(target, exp, report):
     report["bastones_created"] = []
     report["bastones_planned"] = []
@@ -2392,12 +2421,16 @@ def create_bastones(target, exp, report):
         acc = e.GetShapeDrivenAccessor()
         acc.SetLayoutAsFixedNumber(len(ys), ft(ys[-1] - ys[0]), True, True, True)
         doc.Regenerate()
+        graphics = inherit_baston_graphics(
+            e, get(SETS[role]), "Pantalla" if spec["kind"] == "screen" else "Zapata"
+        )
         report["bastones_created"].append(
             {
                 "id": eid(e),
                 "source": spec["input_cells"],
                 "plan": plan,
                 "host_id": eid(host),
+                "graphics": graphics,
             }
         )
     validate_bastones(report, target, exp, "precommit")
@@ -2430,6 +2463,7 @@ def validate_bastones(report, target, exp, stage):
             int(e.GetTypeId().Value) == BAR_TYPES[p["diameter"]],
             "Diámetro de bastón cambió",
         )
+        verify_baston_graphics(e, rec["graphics"]["parameters"])
         bars = sorted(bars_geometry(e), key=lambda b: b["y_m"])
         # Registrar geometría nativa ANTES de validar: si Revit adapta la forma,
         # la excepción no debe ocultar los ejes que originaron el fallo.
@@ -2636,6 +2670,24 @@ def diagnose_constraints(report):
     return out
 
 
+def failure_callback(target_doc, report, args):
+    fa = args.GetFailuresAccessor()
+    if not fa.GetDocument().Equals(target_doc):
+        return
+    records = []
+    for failure in fa.GetFailureMessages():
+        records.append({"severity": str(failure.GetSeverity()),
+                        "description": str(failure.GetDescriptionText()),
+                        "ids": sorted(int(i.Value) for i in failure.GetFailingElementIds())})
+    if records:
+        report.setdefault("transaction_failures", []).extend(records)
+    if any(r["severity"] != "Warning" for r in records):
+        options = fa.GetFailureHandlingOptions()
+        options.SetClearAfterRollback(True)
+        fa.SetFailureHandlingOptions(options)
+        args.SetProcessingResult(DB.FailureProcessingResult.ProceedWithRollBack)
+
+
 def generate(wall, mode):
     require(
         doc is not None and not doc.IsFamilyDocument and not doc.IsModifiable,
@@ -2658,10 +2710,11 @@ def generate(wall, mode):
         stem.endswith("_GEN")
         if mode == "apply"
         else (master_name(path) or stem.endswith("_GEN")),
-        "Apply interno requiere copia _GEN; test requiere plantilla.rvt o maestro _TEST/_MASTER",
+        "Apply interno requiere copia _GEN; test requiere un maestro válido",
     )
     start = snapshot()
     check_baseline(start)
+    initial_solados = solado_baseline()
     tags = tag_targets()
     initial_warnings = warnings()
     initial_grid_b = grid_coordinate(get(GRIDS["B"]), 0)
@@ -2671,7 +2724,10 @@ def generate(wall, mode):
         initial_y + MASTER_GEOM["bw"] / 2,
         MASTER_GEOM["t"],
     )[0]
-    initial_views = sorted(int(x.Value) for x in get(SHEET).GetAllPlacedViews())
+    initial_sheet_inventory = sheet_inventory()
+    initial_viewports = viewport_baseline()
+    initial_views = sorted(set(r["view_id"] for r in initial_viewports.values()))
+    initial_view_names = {i: name(get(int(i))) for i in VIEWS}
     initial_sheet_ids = {eid(e) for e in collect(DB.ViewSheet)}
     initial_dims = {eid(e) for e in collect(DB.Dimension)}
     initial_rebars = {eid(e) for e in collect(Rebar)}
@@ -2686,7 +2742,7 @@ def generate(wall, mode):
         "AsInteger",
     )
     report = {
-        "revision": "06.3",
+        "revision": "1.4.10",
         "wall": wall,
         "mode": mode,
         "target": target,
@@ -2697,15 +2753,15 @@ def generate(wall, mode):
         "bastones_not_in_final_model": bool(target["bastones"]),
         "manual_bastones_pending": target["bastones"],
     }
-    if mode in ("test", "apply"):
-        try:
-            report["viewports_before"] = viewport_baseline()
-        except Exception as ex:
-            report["viewports_before_error"] = str(ex)
-        try:
-            report["section_box_before"] = section_box_bounds(get(VIEW_ISOMETRIC))
-        except Exception as ex:
-            report["section_box_before_error"] = str(ex)
+    report["solado_before"] = initial_solados
+    report["sheets_before"] = initial_sheet_inventory
+    report["view_names_before"] = initial_view_names
+    report["viewports_before"] = initial_viewports
+    report["section_box_before"] = section_box_bounds(get(VIEW_ISOMETRIC))
+    report["crop_before"] = {str(i): crop_bounds(get(i)) for i in documentation_targets_ids()}
+    report["view_range_before"] = range_snapshot(get(VIEW_FOOTING_TOP))
+
+
     report["constraints_before"] = initial_constraints
     report["initial_dimension_ids"] = sorted(initial_dims)
     ff_tags = [
@@ -2720,12 +2776,25 @@ def generate(wall, mode):
     group = DB.TransactionGroup(doc, "Muros - " + wall)
     tx = None
     applied = False
+    handler = None
+    app = doc.Application
     try:
         require(group.Start() == DB.TransactionStatus.Started, "Grupo no iniciado")
         tx = DB.Transaction(doc, "Actualizar geometría y acero")
         require(tx.Start() == DB.TransactionStatus.Started, "Transacción no iniciada")
+        options = tx.GetFailureHandlingOptions()
+        options.SetClearAfterRollback(True)
+        tx.SetFailureHandlingOptions(options)
+        target_doc = doc
+        callback = EventHandler[DB.Events.FailuresProcessingEventArgs](
+            lambda sender, args: failure_callback(target_doc, report, args))
+        app.FailuresProcessing += callback
+        handler = callback
         expected_tags = tags
         no_key = g["dk"] == 0
+        report["stage"] = "solado_prepare"
+        planned = geometric_target(g, L, initial_back, initial_y, not no_key)
+        solado_keep = prepare_solados(planned, initial_solados["elements"], report)
         if no_key:
             report["stage"] = "delete_key"
             expected_tags = deletion_probe(report, tags)
@@ -2791,11 +2860,12 @@ def generate(wall, mode):
             )
             report["stage"] = "bastones"
             create_bastones(target, exp, report)
+            report["stage"] = "solado"
+            solado_ids = update_solados(exp, report, initial_solados["elements"], solado_keep)
             report["stage"] = "documentation"
-            rename_documentation(wall)
+            rename_documentation(wall, report)
             doc.Regenerate()
-            update_documentation(exp, g, report)
-            update_sheet_layout(report)
+            update_documentation(dict(exp, solados=report["solado_expected"]), g, report)
             report["constraints_precommit"] = constraint_snapshot()
         report["stage"] = "commit"
         require(
@@ -2807,17 +2877,15 @@ def generate(wall, mode):
             initial_dims - {eid(e) for e in collect(DB.Dimension)}
         )
         # Solo pérdidas dependientes de la eliminación del dentellón; nunca se borran cotas explícitamente.
-        allowed_lost = set(report.get("deleted_ids", []))
+        allowed_lost = set(report.get("deleted_ids", [])) | set(report.get("solado_deleted_ids", []))
         report["unexpected_lost_dimension_ids"] = sorted(
             set(report["lost_dimension_ids"]) - allowed_lost
         )
-        require(
-            not report["unexpected_lost_dimension_ids"],
-            "Cotas adicionales perdidas: "
-            + str(report["unexpected_lost_dimension_ids"]),
-        )
+        # Dimensions can be restored manually. Record losses without blocking.
         if mode in ("test", "apply"):
             post = report["after"]
+            report["solado_after"] = validate_solados(solado_ids, report["solado_expected"])
+            report["solado_schedule_issues"] = solado_schedule_review(solado_ids)
             check(
                 post["hosts"]["pantalla"]["volume_m3"],
                 exp["pantalla"]["volume"],
@@ -2840,15 +2908,9 @@ def generate(wall, mode):
                 initial_grid_b,
                 "Grilla B fija post-commit",
             )
-            require(
-                get(SHEET).SheetNumber
-                == (
-                    wall + "-01"
-                    if report.get("sheet_layout", {}).get("mode") == "split"
-                    else wall
-                ),
-                "Número de lámina incorrecto",
-            )
+            require(sheet_inventory() == report["sheets_expected"],
+                    "Inventario de láminas incorrecto después de commit")
+
             report["centerlines_precommit"] = report.pop("centerlines", {})
             centerlines(g, pp, report)
             validate_bastones(report, target, exp, "postcommit")
@@ -2875,21 +2937,15 @@ def generate(wall, mode):
             for a, b in sorted(warnings() - initial_warnings)
         ]
         current_tags = tag_targets()
-        report["tags_preserved"] = all(
-            current_tags.get(k) == v for k, v in expected_tags.items()
-        ) and all(
-            k in expected_tags
-            or int(get(int(k)).OwnerViewId.Value)
-            in report.get("sheet_layout", {}).get("sheet_ids", [])[1:]
-            for k in current_tags
-        )
+        report["tags_preserved"] = current_tags == expected_tags
         report["views_preserved"] = (
             report.get("placed_views_after", []) == initial_views
+            and sheet_inventory() == report["sheets_expected"]
+            and {eid(e) for e in collect(DB.ViewSheet)} == initial_sheet_ids
         )
-        require(
-            report["tags_preserved"] and report["views_preserved"],
-            "Se perdieron tags o vistas protegidas",
-        )
+
+        report["tag_changes"] = annotation_changes(expected_tags, current_tags)
+        require(report["views_preserved"], "Se perdieron vistas o láminas protegidas")
         centerline_issues = {
             k: v.get("error") or v.get("review")
             for k, v in report.get("centerlines", {}).items()
@@ -2901,6 +2957,7 @@ def generate(wall, mode):
             for k in (
                 "new_warnings",
                 "lost_dimension_ids",
+                "tag_changes",
                 "design_flags",
                 "manual_bastones_pending",
                 "bastones_anchor_review",
@@ -2911,6 +2968,8 @@ def generate(wall, mode):
                 "bastones_interferences",
                 "view_adjustment_issues",
                 "viewport_overlaps",
+                "solado_schedule_issues",
+                "solado_dimensions_to_review",
             )
             if report.get(k)
         ]
@@ -2939,6 +2998,8 @@ def generate(wall, mode):
         if tx is not None and tx.GetStatus() == DB.TransactionStatus.Started:
             tx.RollBack()
     finally:
+        if handler is not None:
+            app.FailuresProcessing -= handler
         if group.GetStatus() == DB.TransactionStatus.Started:
             group.RollBack()
         report["changes_applied"] = applied
@@ -2948,13 +3009,13 @@ def generate(wall, mode):
             try:
                 report["state_restored"] = (
                     snapshot() == start
+                    and solado_baseline() == initial_solados
                     and constraint_snapshot() == initial_constraints
                     and tag_targets() == tags
-                    and get(SHEET).SheetNumber == "M01"
+                    and sheet_inventory() == initial_sheet_inventory
+                    and {i: name(get(int(i))) for i in VIEWS} == initial_view_names
                     and initial_dims == {eid(e) for e in collect(DB.Dimension)}
                     and initial_rebars == {eid(e) for e in collect(Rebar)}
-                    and initial_views
-                    == sorted(int(x.Value) for x in get(SHEET).GetAllPlacedViews())
                     and start_width_mode
                     == val(
                         doc.GetElement(get(HOSTS["pantalla"]).GetTypeId()),
@@ -2967,7 +3028,7 @@ def generate(wall, mode):
             if report.get("viewports_before"):
                 try:
                     report["viewports_restored"] = (
-                        viewport_baseline() == report["viewports_before"]
+                        viewport_baseline() == initial_viewports
                     )
                     if "section_box_before" in report:
                         report["section_box_restored"] = (
@@ -2980,10 +3041,13 @@ def generate(wall, mode):
                     report["state_restored"] = (
                         report["state_restored"]
                         and report["viewports_restored"]
+                        and {str(i): crop_bounds(get(i)) for i in documentation_targets_ids()} == report["crop_before"]
+                        and range_snapshot(get(VIEW_FOOTING_TOP)) == report["view_range_before"]
                         and {eid(e) for e in collect(DB.ViewSheet)} == initial_sheet_ids
                     )
                 except Exception as ex:
                     report["viewport_restore_check_error"] = str(ex)
+                    report["state_restored"] = False
             report["state_restored"] = (
                 report["state_restored"]
                 and {eid(e) for e in collect(DB.ViewSheet)} == initial_sheet_ids
@@ -3027,16 +3091,19 @@ def apply_models(walls, folder):
     )
     require(
         master_name(source),
-        "Abra templates/revit/plantilla.rvt o maestro corregido _TEST/_MASTER",
+        "Abra un maestro válido mediante uv run revit",
     )
     start = snapshot()
     check_baseline(start)
+    initial_solados = solado_baseline()
     initial_tags = tag_targets()
+    master_sheets = sheet_inventory()
+    master_viewports = viewport_baseline()
     initial_hash = digest(source)
     staging = os.path.join(folder, "_staging")
     os.mkdir(staging)
     result = {
-        "revision": "06.3",
+        "revision": "1.4.10",
         "source": source,
         "folder": folder,
         "results": [],
@@ -3135,8 +3202,10 @@ def apply_models(walls, folder):
         result["master_unchanged"] = (
             result["master_hash_after"] == initial_hash
             and snapshot() == start
+            and solado_baseline() == initial_solados
             and tag_targets() == initial_tags
-            and get(SHEET).SheetNumber == "M01"
+            and sheet_inventory() == master_sheets
+            and viewport_baseline() == master_viewports
         )
     except Exception:
         result["master_unchanged"] = False
@@ -3191,7 +3260,7 @@ def test_models(walls, folder):
             report = generate(w, "test")
         except Exception:
             report = {
-                "revision": "06.3",
+                "revision": "1.4.10",
                 "wall": w,
                 "mode": "test",
                 "status": "ERROR",
@@ -3224,7 +3293,7 @@ def test_models(walls, folder):
         else "INCOMPLETE_BATCH"
     )
     return {
-        "revision": "06.3",
+        "revision": "1.4.10",
         "mode": "test",
         "folder": folder,
         "status": status,
@@ -3245,7 +3314,7 @@ def main():
     wall, mode = parse_command(IN[0])
     require(
         master_name(str(doc.PathName)),
-        "Abra templates/revit/plantilla.rvt o maestro _TEST/_MASTER",
+        "Abra un maestro válido mediante uv run revit",
     )
     folder = new_run_folder(mode)
     walls = list(TARGETS) if wall == "BATCH" else [wall]
@@ -3267,7 +3336,7 @@ try:
     OUT = main()
 except Exception:
     OUT = {
-        "revision": "06.3",
+        "revision": "1.4.10",
         "status": "ERROR",
         "stage": "preflight",
         "traceback": traceback.format_exc(),

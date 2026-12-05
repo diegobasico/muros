@@ -14,6 +14,7 @@
 {% endmacro %}
 <h1>Memoria de cálculo del muro {{ muro }}</h1>
 {% if demo %}<aside>DOCUMENTO DE PRUEBA · NO VÁLIDO PARA CONSTRUCCIÓN</aside>{% endif %}
+{% if captura_sap2000 %}<figure class="captura-sap2000"><img src="{{ captura_sap2000 }}" alt="Vista representativa del modelo estructural del muro {{ muro }}"></figure>{% endif %}
 <h2>Datos generales y geometría</h2>
 <div class="metadata"><b>Proyecto</b><span>{{ proyecto.nombre }}</span><b>Ubicación</b><span>{{ proyecto.ubicacion }}</span></div>
 <h3>Sección transversal y sistema de referencia</h3>
