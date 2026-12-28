@@ -28,8 +28,8 @@ def insertar_a4(total: pymupdf.Document, origen: pymupdf.Document) -> None:
             nueva.show_pdf_page(nueva.rect, origen, numero, keep_proportion=True)
 
 
-def consolidar(archivos: list[Path], memorias: Path) -> int:
-    """Comprueba todos los pares y publica un único consolidado A4."""
+def consolidar(archivos: list[Path], memorias: Path, *, mathcad: bool = True) -> int:
+    """Comprueba las memorias y, opcionalmente, sus anexos; publica un único A4."""
     archivos = sorted(archivos, key=lambda p: orden_natural(p.stem))
     if not archivos:
         raise ValueError('No se encontraron MCDX para identificar los muros.')
@@ -42,21 +42,22 @@ def consolidar(archivos: list[Path], memorias: Path) -> int:
     for mcdx in archivos:
         a = memorias / (mcdx.stem + '.pdf')
         b = mcdx.parent / 'print' / (mcdx.stem + '.pdf')
-        for pdf in (a, b):
+        entradas = (a, b) if mathcad else (a,)
+        for pdf in entradas:
             try:
                 validar_pdf(pdf, renderizar=True)
                 if pdf.stat().st_mtime_ns < mcdx.stat().st_mtime_ns:
                     print(f'AVISO: {pdf} es anterior al MCDX; verificar vigencia.')
             except Exception as exc:
                 errores.append(f'{pdf}: {exc}')
-        pares.append((a, b))
+        pares.append(entradas)
     if errores:
         raise ValueError('No se publicaron entregables. Revisar entradas:\n' + '\n'.join(errores))
 
     final = destino / 'memoria.pdf'
     with pymupdf.open() as total:
-        for a, b in pares:
-            for pdf in (a, b):
+        for entradas in pares:
+            for pdf in entradas:
                 with pymupdf.open(pdf) as origen:
                     insertar_a4(total, origen)
         paginas = publicar_pdf(total, final)
@@ -65,8 +66,8 @@ def consolidar(archivos: list[Path], memorias: Path) -> int:
     # Retirar solamente los individuales de los muros consolidados, generados
     # por versiones anteriores. No tocar las entradas ni otros documentos.
     errores_limpieza = []
-    for a, _ in pares:
-        anterior = destino / a.name
+    for entradas in pares:
+        anterior = destino / entradas[0].name
         try:
             anterior.unlink(missing_ok=True)
         except OSError as exc:

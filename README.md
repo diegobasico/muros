@@ -63,9 +63,9 @@ muros/
 
 | Comando | Descripción |
 |---|---|
-| `uv run optimize` | Optimiza un muro individual según los parámetros de `optimizer.py`. |
-| `uv run batch-optimize` | Optimiza los muros de `batch.py` y genera las hojas MCDX. |
-| `uv run mathcad` | Recalcula y guarda las hojas, y contrasta sus factores de seguridad con Python. |
+| `uv run optimize` | Optimiza el muro indicado en `config/parametros.toml`. |
+| `uv run batch-optimize` | Optimiza los muros de `config/parametros.toml` y genera las hojas MCDX. |
+| `uv run mathcad` | Regenera, recalcula y valida las hojas a partir de las entradas maestras y dimensiones adoptadas, sin optimizar. |
 | `uv run mathcad --print` | Exporta las hojas existentes de `output/mathcad/` a PDF nativo en `output/mathcad/print/`, sin guardar cambios en los MCDX. |
 | `uv run model` | Genera y verifica los modelos S2K a partir de las hojas Mathcad recalculadas. |
 | `uv run revit` | Abre el maestro predeterminado mediante Windows. |
@@ -76,7 +76,7 @@ muros/
 
 ### 1. Optimización y verificación geotécnica
 
-Configurar los parámetros generales, límites geométricos, materiales, acciones, hipótesis geotécnicas y criterios de estabilidad en `src/muros/optimizer.py`. Para un lote, editar la lista `muros` en `src/muros/batch.py` (nombre, altura, fricción, capacidad admisible y módulo de elasticidad del suelo). No existe un límite fijo de muros.
+Editar exclusivamente `config/parametros.toml` para los parámetros generales, límites de optimización, materiales, acciones y datos geotécnicos de cada muro. Las unidades están indicadas en las claves y comentarios. `optimize` utiliza `optimizacion.muro_individual`; `batch-optimize` utiliza `[muros]`.
 
 El optimizador utiliza evolución diferencial con variables discretizadas, múltiples semillas y restricciones de estabilidad y resistencia. Conserva las alternativas factibles encontradas, ordenadas por el objetivo y el volumen de concreto. El resultado es el mejor candidato encontrado, no una garantía de óptimo global. La función objetivo permite incluir el costo del movimiento de tierras; en la configuración actual esta contribución está desactivada.
 
@@ -85,7 +85,7 @@ uv run batch-optimize
 uv run mathcad
 ```
 
-`batch-optimize` modifica las entradas de la plantilla MCDX y genera una hoja por muro factible. `mathcad` ejecuta el recálculo completo mediante COM, guarda las hojas y compara los ocho factores de seguridad con `output/optimizer/resumen_DE.csv`. Resolver cualquier discrepancia antes de generar modelos. Para una prueba acotada se admite `uv run mathcad --limit 1`.
+`batch-optimize` genera las hojas y el resumen de geometrías optimizadas. `mathcad` reconstruye las hojas desde la plantilla, aplica las entradas maestras, conserva las dimensiones de cada MCDX existente (si no existe, las recupera de `output/optimizer/resumen_DE.csv`), recalcula mediante COM y compara factores de seguridad y relaciones demanda/capacidad por cortante con una evaluación Python de las mismas dimensiones. No ejecuta Differential Evolution ni modifica el CSV histórico. Si falta la geometría, falla sin sustituir las hojas. Para una prueba acotada se admite `uv run mathcad --limit 1`.
 
 #### Impresión de hojas Mathcad a PDF
 
@@ -374,11 +374,10 @@ No se modifica `Commands.cs`, `civil3d.py`, la plantilla ni los criterios de dis
 
 API: [SampleLineGroup.ReportQuantities](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-API/files/html/81397807-61c6-932c-e86a-a29bd962f190.htm), [QTOMaterialList](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-API/files/html/2938e64a-8db2-4a53-3732-185e9125bb69.htm), [QuantityType](https://help.autodesk.com/cloudhelp/2026/ENU/Civil3D-API/files/html/982b3b4e-6cf4-7cb8-9bd3-c5d3bc0f8c4e.htm).
 
-## Memorias de cálculo (v1.3.9)
+## Memorias de cálculo (v1.5.1)
 
 ```powershell
 uv sync
-uv run mathcad
 uv run memorias
 uv run memorias --muro M01
 uv run memorias --archivo "C:\ruta\M01.mcdx"
@@ -386,22 +385,30 @@ uv run memorias --plantillas "C:\ruta\Plantillas" --salida "C:\ruta\Memorias"
 uv run memorias --demo
 ```
 
-El comando consume los `.mcdx` **recalculados y guardados** de `output/mathcad/` (no el maestro) y publica un HTML autocontenido y un PDF por muro en `output/memorias/`. La prueba `--demo` usa exclusivamente `templates/mathcad/plantilla.mcdx`, con aviso de no validez constructiva y salida separada `output/memorias_demo/`. Se puede personalizar la identificación del proyecto y la bibliografía mediante `--config ruta.toml`; la configuración predeterminada está en `src/muros/memorias/assets/proyecto.toml`.
+El lote completo regenera y recalcula los `.mcdx` de `output/mathcad/` desde la plantilla maestra y los parámetros vigentes; luego publica un HTML autocontenido y un PDF por muro en `output/memorias/`. Las opciones individuales de prueba consumen hojas ya guardadas. La prueba `--demo` usa exclusivamente `templates/mathcad/plantilla.mcdx`, con aviso de no validez constructiva y salida separada `output/memorias_demo/`. Se puede personalizar la identificación del proyecto y la bibliografía mediante `--config ruta.toml`; la configuración predeterminada está en `src/muros/memorias/assets/proyecto.toml`.
 
-### Entregable consolidado con anexos Mathcad
+### Flujo completo y entregable consolidado
 
 ```powershell
 uv run memorias
 uv run memorias --mathcad
 ```
 
-`--mathcad` ejecuta primero el mismo procedimiento de impresión que `uv run mathcad --print`, para todos los MCDX seleccionados por `--plantillas` (por defecto `output/mathcad/`). No requiere ejecutar `mathcad --print` previamente; este comando sigue disponible de forma independiente. Si alguna impresión falla, cancela la consolidación, sin utilizar PDF antiguos. Si todas finalizan correctamente, une cada nueva impresión `output/mathcad/print/MXX.pdf` con la memoria existente `output/memorias/MXX.pdf`. No regenera las memorias HTML/PDF ni requiere LaTeX para la unión; ejecutar `uv run memorias` previamente si faltan las memorias o han cambiado los MCDX. Se comprueban todos los pares antes de publicar; si falta alguno o es ilegible, no se generan nuevos entregables. Se advierte si algún PDF es anterior al MCDX (la fecha no garantiza correspondencia de resultados). El orden es natural por nombre, incluyendo sufijos A/B. Se publica únicamente `output/memorias/entregable/memoria.pdf`, siempre con memoria primero y anexo inmediatamente después. Todas sus páginas se ajustan a A4 vertical (210 × 297 mm), centradas y a escala proporcional, sin recorte ni rasterización; una página apaisada se ajusta dentro del A4 vertical. El contenido vectorial y el texto se conservan, pero no se trasladan anotaciones, enlaces interactivos ni formularios. Los PDF fuente conservan sus dimensiones y no se modifican. El consolidado se valida antes de reemplazar el anterior. Tras publicar, se retiran únicamente los PDF individuales antiguos correspondientes a los muros consolidados dentro de `entregable/`; otros documentos se conservan. Si no se pueden retirar, se avisa y se devuelve un código de error. No se combina con `--muro`, `--archivo` ni `--demo`; admite `--plantillas` y `--salida` para rutas alternativas. No requiere dependencias nuevas.
+`uv run memorias` ejecuta el flujo completo: primero regenera y recalcula las hojas con los parámetros maestros y las dimensiones adoptadas, sin optimizar; valida los resultados mediante el mismo procedimiento de `uv run mathcad`; genera las memorias individuales; imprime los anexos mediante el mismo procedimiento de `uv run mathcad --print`; finalmente intercala cada memoria con su anexo recién impreso y publica `output/memorias/entregable/memoria.pdf` en A4 vertical y orden natural de muros. `--mathcad` se conserva como alias de compatibilidad y no cambia el comportamiento. Los comandos independientes de Mathcad siguen disponibles para diagnóstico o impresión aislada, pero no son necesarios antes de generar el entregable.
+
+Si falla el recálculo, la validación cruzada, la generación o la impresión, no se reemplaza el consolidado anterior. Los PDF individuales permanecen en sus directorios de origen. Los individuales obsoletos de `entregable/` correspondientes a los muros consolidados se retiran tras publicar. Las páginas se centran y escalan proporcionalmente, sin rasterizar ni recortar; no se conservan anotaciones, enlaces ni formularios. Las opciones `--muro`, `--archivo` y `--demo` siguen siendo pruebas de generación sin recálculo ni impresión de anexos; no reemplazan el consolidado completo y no se combinan con el alias `--mathcad`. El lote completo usa los muros definidos en el TOML, incluso con `--plantillas` y `--salida` alternativas; conserva la geometría existente o recurre al CSV del proyecto si falta una hoja.
 
 Si los PDF nativos siguen fallando, guardar manualmente una hoja como PDF en Mathcad y abrirla en Sumatra. PTC documenta problemas de impresión en Prime 12 relacionados con actualizaciones de Windows y fuentes ([incidencia CS477840 y discusión](https://community.ptc.com/mathcad-7/save-as-pdf-or-print-to-pdf-causing-unexpected-error-mathcad-prime-12-175521/index1.html)). No se modifican configuraciones de seguridad de Windows ni de Mathcad automáticamente. Si la impresión manual falla, revisar actualizaciones de PTC/Microsoft y probar una copia de la hoja con otra fuente; si solo falla el comando, conservar el PDF de prueba y el mensaje exacto para diagnóstico.
 
+### Parámetros generales del diseño
+
+La única fuente maestra de entradas de diseño es `config/parametros.toml`: `[generales]` contiene materiales, agua, tránsito, sismo, combinaciones y mínimos de seguridad; `[muros.MXX]` contiene `Hp`, `phi`, `qadm` y `Es`; `[optimizacion]` contiene precios, límites y controles del algoritmo. El archivo se distribuye con `fc_kgf_cm2 = 210.0` conforme al maestro recibido. Cambiarlo allí, no en Python ni en la plantilla. Los coeficientes internos de las formulaciones siguen siendo parte de la metodología, no entradas libres. Cohesiones y `kvE` deben permanecer nulos: el motor actual no implementa su efecto.
+
+Para aplicar nuevos datos sin optimizar, cerrar Mathcad y ejecutar `uv run memorias` (o `uv run mathcad` si solo se necesitan las hojas). Se reconstruyen los MCDX desde la plantilla y se conservan `bp`, `bh`, `bf1`, `bf2`, `t`, `bk`, `dk` de las hojas existentes; si no existe una hoja, se busca una fila única en `output/optimizer/resumen_DE.csv`. No se conserva ninguna edición manual de fórmulas o presentación de las hojas individuales; para eso editar la plantilla maestra. Si el CSV y un MCDX tienen dimensiones diferentes, prevalece el MCDX existente. El CSV no se reescribe y sus factores de seguridad históricos no se usan para validar el diseño actualizado. Las hojas se calculan en un directorio temporal antes de sustituir las originales. Una discrepancia de cálculo cancela la publicación; una restricción incumplida se advierte, no se interpreta como aprobación del diseño. Los modelos SAP2000 leen los MCDX: regenerarlos con `uv run model` y revisar el armado si cambian los datos. El lote completo ejecuta COM y no depende de hojas previamente recalculadas. Las pruebas con `--archivo` o `--muro` en rutas alternativas pueden inspeccionar hojas ya guardadas sin imponer el lote maestro.
+
 ### Vista representativa de SAP2000
 
-Exportar manualmente la vista de cada muro a PNG (SAP2000: File > Capture Picture) y guardarla en `output/sap2000/M01.png`, `M02.png`, `M04-A.png`, etc., con el mismo nombre base del MCDX. `uv run memorias` inserta la captura debajo del título y antes del numeral 1, centrada y con altura máxima de 48 mm, sin deformarla. La captura queda incrustada en el HTML y PDF. Si falta o no es legible, se emite un WARNING por muro y se genera la memoria sin captura; no se buscan otros formatos. `--demo` no incorpora capturas. `--mathcad` conserva su comportamiento: imprime anexos y consolida memorias existentes; regenerar primero las memorias si se agregaron capturas.
+Exportar manualmente la vista de cada muro a PNG (SAP2000: File > Capture Picture) y guardarla en `output/sap2000/M01.png`, `M02.png`, `M04-A.png`, etc., con el mismo nombre base del MCDX. `uv run memorias` inserta la captura debajo del título y antes del numeral 1, centrada y con altura máxima de 76 mm, sin deformarla. La captura queda incrustada en el HTML y PDF. Si falta o no es legible, se emite un WARNING por muro y se genera la memoria sin captura; no se buscan otros formatos. `--demo` no incorpora capturas. El flujo completo incorpora las capturas vigentes.
 
 ### Requisitos adicionales para las memorias
 

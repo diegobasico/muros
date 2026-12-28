@@ -98,7 +98,7 @@ class MemoriasTest(TestCase):
                 (p / f'{n}.mcdx').write_bytes(self.datos)
             with patch('muros.memorias.firma_cache', side_effect=['a', 'b', 'maestro']), \
                  patch('muros.memorias.contexto', side_effect=ErrorFormulas('fallo simulado')) as ctx:
-                self.assertEqual(cli(['--plantillas', str(p), '--salida', str(p / 'out')]), 1)
+                self.assertEqual(cli(['--muro', 'M01', '--muro', 'M02', '--plantillas', str(p), '--salida', str(p / 'out')]), 1)
                 self.assertEqual(ctx.call_count, 1)
                 self.assertFalse(list((p / 'out').glob('*.pdf')))
 

@@ -1,4 +1,3 @@
-import csv
 import math
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
@@ -7,6 +6,11 @@ import time
 import hashlib
 import zipfile
 import argparse
+from uuid import uuid4
+import shutil
+from . import mathcad, optimizer
+from .parametros import cargar, GEOMETRIA
+from .model.mathcad import Hoja
 
 from pathlib import Path
 
@@ -14,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "output" / "mathcad"
 
 TOL_FS = 0.001
-RESUMEN = ROOT / "output" / "optimizer" / "resumen_DE.csv"
 
 CAMPOS_FS = (
     "FSds1",
@@ -125,11 +128,8 @@ def leer_fs(archivo) -> dict[str, float]:
     return dict(zip(CAMPOS_FS, valores))
 
 
-def verificar(archivos):
-
-    with RESUMEN.open(encoding="utf-8-sig") as f:
-        referencia = {d["Muro"].strip(): d for d in csv.DictReader(f, delimiter=";")}
-
+def verificar(archivos, config=None):
+    config = cargar() if config is None else config
     discrepancias = []
 
     print(f"\n{'=' * 60}")
@@ -145,16 +145,27 @@ def verificar(archivos):
         try:
             fs_mc: dict[str, float] = leer_fs(archivo)
 
-            fs_py: dict[str, float] = {
-                c: float(referencia[nombre][c]) for c in CAMPOS_FS
-            }
-
+            mathcad.verificar_entradas(archivo, config)
+            geo = mathcad.geometria_adoptada(archivo)
+            optimizer.configurar(nombre, config=config)
+            resultados, margenes = optimizer.evaluar(
+                **{k: geo[k] for k in GEOMETRIA if k != "bf2"},
+                bf2_adoptado=geo["bf2"],
+            )
+            fs_py = {c: float(resultados[c]) for c in CAMPOS_FS}
+            hoja = Hoja(archivo.read_bytes())
+            for elemento, clave in (("pantalla","DC_pantalla"),("talón","DC_talon"),("dentellón","DC_dentellon")):
+                if elemento == "dentellón" and not geo["dk"]:
+                    continue
+                fs_mc[clave] = hoja.valor(f"VU_{elemento}/VR_{elemento}")
+                fs_py[clave] = float(resultados[clave])
             if not all(math.isfinite(v) for v in fs_py.values()):
-                raise ValueError("FS de Python no finitos.")
-
-            diferencias: dict[str, float] = {
-                c: abs(fs_mc[c] - fs_py[c]) for c in CAMPOS_FS
-            }
+                raise ValueError("Resultados Python no finitos.")
+            diferencias = {c: abs(fs_mc[c]-fs_py[c]) for c in fs_py}
+            # No bloquear la documentación de un diseño que no cumple, pero
+            # advertir que debe ser revisado antes de utilizarlo en obra.
+            if not all(math.isfinite(float(v)) and v >= 0 for v in margenes):
+                print(f"ADVERTENCIA: {nombre}: la geometría adoptada no satisface todas las restricciones del optimizador.")
 
             error_max = max(diferencias.values())
             cumple = error_max <= TOL_FS
@@ -185,7 +196,7 @@ def verificar(archivos):
     return discrepancias
 
 
-def main(argv=None):
+def main(argv=None, *, archivos=None):
     parser = argparse.ArgumentParser(description="Recalcula hojas Mathcad o las exporta a PDF.")
     parser.add_argument("--limit", type=int, default=None, help="Procesa solo las primeras N hojas.")
     parser.add_argument("--print", action="store_true", dest="imprimir", help="Exporta a PDF sin guardar cambios en los MCDX.")
@@ -193,23 +204,57 @@ def main(argv=None):
     if args.limit is not None and args.limit < 1:
         parser.error("--limit debe ser mayor que cero.")
 
-    archivos = sorted(
-        p for p in OUTPUT.glob("*")
-        if p.is_file() and p.suffix.lower() == ".mcdx" and not p.name.startswith("~")
-    )
-
-    if args.limit is not None:
-        archivos = archivos[: args.limit]
-
-    if not archivos:
-        print("No se encontraron hojas de Mathcad.")
-        return 1
-
     if args.imprimir:
+        fuentes = sorted(p for p in (OUTPUT.glob("*") if archivos is None else archivos)
+                         if p.is_file() and p.suffix.lower() == ".mcdx" and not p.name.startswith("~"))
+        if args.limit is not None:
+            fuentes = fuentes[:args.limit]
+        if not fuentes:
+            print("No se encontraron hojas de Mathcad.")
+            return 1
         from .mathcad_print import imprimir
+        return imprimir(fuentes)
 
-        return imprimir(archivos)
+    # Rehacer hojas con entradas vigentes y geometría adoptada, sin optimizar.
+    config = cargar()
+    fuentes = sorted(OUTPUT / f"{n}.mcdx" for n in config["muros"]) if archivos is None else sorted(Path(p) for p in archivos)
+    if args.limit is not None:
+        fuentes = fuentes[:args.limit]
+    if not fuentes:
+        print("No se encontraron muros.")
+        return 1
+    padres = {p.parent.resolve() for p in fuentes}
+    if len(padres) != 1 or len({p.stem for p in fuentes}) != len(fuentes):
+        raise ValueError("Se requiere una sola carpeta y nombres de muro únicos.")
+    carpeta = padres.pop()
+    carpeta.mkdir(parents=True, exist_ok=True)
+    temporal = carpeta / f".recalculo-{uuid4().hex}"
+    temporal.mkdir()
+    try:
+        # Resolver TODA la geometría antes de modificar cualquier hoja de salida.
+        geometrias = {p: mathcad.geometria_adoptada(p) for p in fuentes}
+        nuevos = []
+        for p, geo in geometrias.items():
+            muro = dict(nombre=p.stem, **config["muros"][p.stem])
+            nuevos.append(mathcad.generar(muro, geo, config=config, destino=temporal/p.name))
+        if recalcular_archivos(nuevos, config) != 0:
+            print("No se sustituyeron los MCDX originales.")
+            return 1
+        # Publicación solo después de recalcular y contrastar todo el lote.
+        for p, nuevo in zip(fuentes, nuevos, strict=True):
+            nuevo.replace(p)
+        return 0
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        print(f"ERROR al regenerar Mathcad: {exc}")
+        return 1
+    finally:
+        try:
+            shutil.rmtree(temporal)
+        except OSError as exc:
+            print(f"Advertencia: temporal conservado {temporal}: {exc}")
 
+
+def recalcular_archivos(archivos, config):
     import pythoncom
     from win32com.client import CastTo, constants
     from win32com.client.gencache import EnsureDispatch
@@ -313,7 +358,7 @@ def main(argv=None):
     for nombre, error in errores:
         print(f"  {nombre}: {error}")
 
-    discrepancias = verificar(procesados)
+    discrepancias = verificar(procesados, config)
 
     return int(bool(errores or discrepancias))
 

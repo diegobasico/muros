@@ -381,17 +381,18 @@ def firma_expresiones(datos):
 
 
 def cli(argv=None):
-    parser = ArgumentParser(description="Genera memorias individuales en HTML y PDF.")
+    parser = ArgumentParser(description="Regenera Mathcad, genera memorias e imprime anexos en un consolidado A4.")
     parser.add_argument("--plantillas", type=Path, default=PLANTILLAS)
     parser.add_argument("--salida", type=Path, default=SALIDA)
     parser.add_argument("--config", type=Path, default=ASSETS / "proyecto.toml")
     parser.add_argument("--archivo", type=Path, help="Archivo individual recalculado, en cualquier carpeta")
     parser.add_argument("--muro", action="append", help="Identificador de muro; repetible")
     parser.add_argument("--demo", action="store_true", help="Solo prueba con la plantilla maestra; salida separada")
-    parser.add_argument("--mathcad", action="store_true", help="Imprime las hojas Mathcad y une los PDF nuevos con las memorias existentes.")
+    parser.add_argument("--mathcad", action="store_true", help="Alias de compatibilidad: el lote completo ya incluye Mathcad por defecto.")
     args = parser.parse_args(argv)
     if args.mathcad and (args.demo or args.archivo or args.muro):
         parser.error("--mathcad consolida todos los muros; no se combina con --demo, --archivo ni --muro.")
+    lote_completo = not (args.demo or args.archivo or args.muro)
     maestro = ROOT / "templates" / "mathcad" / "plantilla.mcdx"
     salida = (args.salida if not args.demo or args.salida != SALIDA else ROOT / "output" / "memorias_demo").resolve()
     archivos = [maestro] if args.demo else sorted(p for p in args.plantillas.iterdir() if p.is_file() and p.suffix.lower() == ".mcdx" and not p.name.startswith("~") and (not args.muro or p.stem in args.muro)) if args.plantillas.is_dir() else []
@@ -403,27 +404,44 @@ def cli(argv=None):
         archivos = [args.archivo]
     if args.muro and not args.demo and set(args.muro) - {p.stem for p in archivos}:
         parser.error(f"Muros no encontrados: {sorted(set(args.muro) - {p.stem for p in archivos})}")
-    if not archivos:
-        parser.error(f"No se encontraron archivos recalculados en {args.plantillas}. Ejecute uv run mathcad o indique --plantillas.")
-    if args.mathcad:
-        from ..mathcad_print import imprimir
-        from .entregable import consolidar
+    if lote_completo:
+        from ..parametros import cargar as cargar_parametros
         try:
-            print("Impresión de anexos Mathcad...", flush=True)
-            if imprimir(archivos) != 0:
-                print("Consolidación cancelada: no se imprimieron todas las hojas. "
-                      "No se utilizarán PDF de impresiones anteriores.")
-                return 1
-            return consolidar(archivos, salida)
-        except Exception as exc:
-            print(f"ERROR de consolidación: {exc}")
+            archivos = sorted(args.plantillas / f"{n}.mcdx" for n in cargar_parametros()["muros"])
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"ERROR en parámetros maestros: {exc}")
             return 1
+    elif not args.demo and not args.archivo and args.plantillas.resolve() == PLANTILLAS.resolve():
+        from ..parametros import cargar as cargar_parametros
+        from ..mathcad import verificar_entradas
+        try:
+            parametros = cargar_parametros()
+            esperados = set(args.muro or parametros["muros"])
+            if {p.stem for p in archivos} != esperados:
+                raise ValueError("Las hojas no coinciden con el lote maestro; ejecutar uv run mathcad y retirar hojas obsoletas.")
+            for archivo in archivos:
+                verificar_entradas(archivo, parametros)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"ERROR: {exc}")
+            return 1
+    if not archivos:
+        parser.error(f"No se encontraron muros para procesar en {args.plantillas}.")
     try:
         verificar_dependencias_latex()
     except ValueError as exc:
         parser.error(str(exc))
     with args.config.open("rb") as f:
         config = load(f)
+    if lote_completo:
+        from ..mathcad_run import main as recalcular_mathcad
+        try:
+            print("Recálculo y validación de Mathcad...", flush=True)
+            if recalcular_mathcad([], archivos=archivos) != 0:
+                print("Generación cancelada: falló el recálculo o la validación cruzada.")
+                return 1
+        except Exception as exc:
+            print(f"ERROR de recálculo Mathcad: {exc}")
+            return 1
     entorno = Environment(loader=FileSystemLoader(ASSETS), autoescape=True,
                           undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
     plantilla = entorno.get_template("memoria.html")
@@ -461,7 +479,21 @@ def cli(argv=None):
     if errores:
         print("No regenerados (revisar cualquier salida anterior):\n" + "\n".join(errores))
         return 1
-    return 0
+    # Una prueba o selección parcial no debe reemplazar el entregable completo.
+    if not lote_completo:
+        return 0
+    from .entregable import consolidar
+    try:
+        from ..mathcad_print import imprimir
+        print("Impresión de anexos Mathcad...", flush=True)
+        if imprimir(archivos) != 0:
+            print("Consolidación cancelada: no se imprimieron todas las hojas. "
+                  "No se utilizarán PDF de impresiones anteriores.")
+            return 1
+        return consolidar(archivos, salida, mathcad=True)
+    except Exception as exc:
+        print(f"ERROR de consolidación: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

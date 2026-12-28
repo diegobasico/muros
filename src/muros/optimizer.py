@@ -11,89 +11,41 @@ from scipy.optimize import differential_evolution, NonlinearConstraint
 # DATOS DE ENTRADA
 # ============================================================
 
-# Número de búsquedas
-n_busquedas = random.sample(range(1, 101), 10)
-n_resultados = 25
+from .parametros import cargar
 
-# Precios unitarios (S/ por m³)
-# (CAMBIAR EL COEFICIENTE POR 0 ANULA EL ANÁLISIS
-# DE COSTOS Y DEJA SOLO EL ANÁLISIS DE ÁREA DE CONCRETO)
-precio_concreto = 424.47
-precio_mov_tierras = 97.83 * 0
 
-# Geometría original
-nombre = "Muro"
-altura = 4.50
-friccion = 40.30
-capacidad = 4.80
-modulo = 420
-largo = 5.00
+def configurar(nombre_muro=None, *, config=None, particular=None):
+    """Configura el motor sin ejecutar Differential Evolution."""
+    global n_busquedas, n_resultados, precio_concreto, precio_mov_tierras
+    global limites, pantalla_rectangular, bf2_fijo, ratio_bf1, dk_min, paso
+    global Hp, bw, phi, qadm, Es, phi_rell, gamma_rell, gamma_sat, gamma_w, gamma_c
+    global hwr, hwf, dtraf, nu, sadm, fc, rec, barra, phi_cortante
+    global PGA, FPGA, khE, etaS, etaE, vq, hq, kh, eta, fsd_min, fsv_min
+    c = cargar() if config is None else config
+    g, o = c["generales"], c["optimizacion"]
+    m = particular if particular is not None else c["muros"][nombre_muro or o["muro_individual"]]
+    n_busquedas = random.sample(range(1,101), o["numero_busquedas"])
+    n_resultados = o["numero_resultados"]
+    precio_concreto = o["precio_concreto"]
+    precio_mov_tierras = o["precio_mov_tierras"] * o["factor_mov_tierras"]
+    limites = {k:tuple(o["limites"][k]) for k in ("bp","bh","bf1","t","dk","bk")}
+    pantalla_rectangular, bf2_fijo, ratio_bf1, dk_min, paso = (o[k] for k in ("pantalla_rectangular","bf2_fijo","ratio_bf1","dk_min","paso"))
+    Hp, phi, qadm, Es = m["Hp"], m["phi"], m["qadm"]*98.0665, m["Es"]*98.0665
+    bw, hwr, hwf, dtraf = (g[k] for k in ("bw_m","hwr_m","hwf_m","dtraf_m"))
+    phi_rell = g["phi_rell_deg"]
+    gamma_rell, gamma_sat, gamma_w, gamma_c = (g[k] for k in ("gamma_rell_kn_m3","gamma_sat_kn_m3","gamma_w_kn_m3","gamma_c_kn_m3"))
+    nu, sadm = g["nu"], g["sadm_cm"]/100
+    fc, rec, barra, phi_cortante = g["fc_kgf_cm2"]*98.0665, g["recubrimiento_cm"]/100, g["barra_mm"]/1000, g["phi_cortante"]
+    PGA, FPGA = g["PGA"], g["FPGA"]
+    khE = g["factor_kh"] * PGA * FPGA
+    etaS, etaE = g["etaS"], g["etaE"]
+    vq, hq = np.array(g["vq"]), np.array(g["hq"])
+    kh, eta = np.array([0,0,khE,khE]), np.array([etaS,etaS,etaE,etaE])
+    fsd_min = np.array([g["FSdS"]]*2+[g["FSdE"]]*2)
+    fsv_min = np.array([g["FSvS"]]*2+[g["FSvE"]]*2)
 
-Hp, bw = altura, largo
 
-# Límites geométricos de optimización
-limites = dict(
-    bp=(0.30, 10.00),
-    bh=(0.01, 10.00),
-    bf1=(0.30, 1.00),
-    t=(
-        0.40,
-        2.00,
-    ),  # E.060 15.7 pide 30cm de altura sobre el refuerzo inferior, gancho de 5/8 de 25cm
-    dk=(0.00, 0.75),
-    bk=(0.30, 1.00),
-)
-
-pantalla_rectangular = True
-bf2_fijo = 0.30
-ratio_bf1 = 0.10  # la base del muro debe ser como mínimo 10% de la altura para obtener acero sensato
-dk_min = 0.30  # longitud del dentellón mínima para su existencia: es decir, una longitud menor que esta queda descartada
-
-# Incremento de dimensiones
-paso = 0.05
-
-# Parámetros geotécnicos
-phi = 40.30
-qadm = 4.80 * 98.0665
-Es = 420 * 98.0665
-
-phi_rell = 32.19  # grados
-
-gamma_rell = 19.90
-gamma_sat = 21.00
-gamma_w = 9.81
-gamma_c = 24.00
-
-hwr, hwf, dtraf = 0.0, 0.0, 0.0
-
-nu = 0.40
-sadm = 0.0254
-
-# Parámetros estructurales
-fc = 280 * 98.0665
-rec = 0.075
-barra = 0.0127
-phi_cortante = 0.85
-
-# Parámetros sísmicos
-PGA = 0.45
-FPGA = 1.05
-
-khE = 0.25 * PGA * FPGA
-
-etaS = 0.50
-etaE = 0.50
-
-# Casos de análisis
-vq = np.array([0, 1, 0, 0.5])
-hq = np.array([1, 1, 0, 0.5])
-
-kh = np.array([0, 0, khE, khE])
-eta = np.array([etaS, etaS, etaE, etaE])
-
-# Factores de seguridad mínimos
-fsd_min = np.where(kh == 0, 1.50, 1.25)
-fsv_min = np.where(kh == 0, 2.00, 1.25)
+configurar()
 
 
 # ============================================================
@@ -101,7 +53,7 @@ fsv_min = np.where(kh == 0, 2.00, 1.25)
 # ============================================================
 
 
-def evaluar(bp, bh, bf1, t, dk, bk):
+def evaluar(bp, bh, bf1, t, dk, bk, *, bf2_adoptado=None):
 
     # --------------------------------------------------------
     # 01-03. Dimensiones, materiales y empujes
@@ -109,7 +61,7 @@ def evaluar(bp, bh, bf1, t, dk, bk):
 
     # Relaciones explícitas de Mathcad
 
-    bf2 = bf1 if pantalla_rectangular else bf2_fijo
+    bf2 = (bf1 if pantalla_rectangular else bf2_fijo) if bf2_adoptado is None else bf2_adoptado
 
     B = bp + bf1 + bh
     H = Hp + t
@@ -414,6 +366,7 @@ def evaluar(bp, bh, bf1, t, dk, bk):
         B=B,
         volumen=volumen,
         objetivo=costo_objetivo,
+        DC_pantalla=dc_cort[0], DC_talon=dc_cort[1], DC_dentellon=dc_cort[2],
     )
 
     datos.update(
@@ -435,15 +388,10 @@ def evaluar(bp, bh, bf1, t, dk, bk):
 # ============================================================
 
 
-def main(
-    nombre=nombre, altura=altura, friccion=friccion, capacidad=capacidad, modulo=modulo
-):
-    global Hp, phi, qadm, Es
-
-    Hp = altura
-    phi = friccion
-    qadm = capacidad * 98.0665
-    Es = modulo * 98.0665
+def main(nombre=None, *, config=None):
+    c = cargar() if config is None else config
+    nombre = nombre or c["optimizacion"]["muro_individual"]
+    configurar(nombre, config=c)
 
     # Límite de la base del muro
     limites_muro = limites.copy()

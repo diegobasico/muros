@@ -2,6 +2,10 @@
 
 ## 1.5.1
 
+- Centralizar entradas generales y particulares, combinaciones, criterios y controles de optimización en `config/parametros.toml`. Adoptar 210 kgf/cm² del maestro recibido. Regenerar hojas Mathcad conservando dimensiones adoptadas sin reoptimizar; validar FS y relaciones D/C de cortante con Python en la geometría actual antes de sustituir hojas. No comparar con resultados históricos del CSV.
+
+- Unificar el flujo completo de `uv run memorias`: regenerar y validar Mathcad con las entradas maestras, sin optimizar, generar memorias, imprimir anexos recién generados y consolidar intercalados en A4. `--mathcad` queda como alias. Cancelar ante errores y conservar el consolidado anterior. Las ejecuciones individuales no reemplazan el consolidado completo.
+
 - Consolidar únicamente `memoria.pdf` con todas las páginas en A4 vertical, centradas y escaladas proporcionalmente sin rasterizar. Retirar los individuales obsoletos de los muros consolidados después de publicar; preservar los PDF fuente.
 
 - Incorporar opcionalmente la captura PNG homónima de SAP2000 (`output/sap2000/MXX.png`) bajo el título de cada memoria, centrada y con altura máxima de 48 mm. Advertir por muro si falta o no se puede leer; generar sin captura. Mantener el flujo de impresión y consolidación.

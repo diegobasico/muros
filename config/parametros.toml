@@ -1,0 +1,113 @@
+# Única fuente de entradas de diseño. Unidades explícitas en las claves.
+# Las dimensiones optimizadas/adoptadas se recuperan del MCDX existente,
+# o del resumen_DE.csv si todavía no existe la hoja.
+[generales]
+bw_m = 5.0
+hwr_m = 0.0
+hwf_m = 0.0
+dtraf_m = 0.0
+phi_rell_deg = 32.19
+gamma_rell_kn_m3 = 19.90
+gamma_sat_kn_m3 = 21.00
+gamma_w_kn_m3 = 9.81
+gamma_c_kn_m3 = 24.00
+# El motor actual no incorpora cohesión en las presiones ni kv en equilibrio.
+c_kgf_cm2 = 0.0
+c_rell_kgf_cm2 = 0.0
+nu = 0.40
+sadm_cm = 2.54
+fc_kgf_cm2 = 210.0
+fy_kgf_cm2 = 4200.0
+recubrimiento_cm = 7.5
+barra_mm = 12.7
+phi_cortante = 0.85
+PGA = 0.45
+FPGA = 1.05
+factor_kh = 0.25
+kvE = 0.0
+etaS = 0.50
+etaE = 0.50
+FSdS = 1.50
+FSvS = 2.00
+FSdE = 1.25
+FSvE = 1.25
+# Orden: estático sin/con tráfico, sismo sin/con tráfico.
+vq = [0, 1, 0, 0.5]
+hq = [1, 1, 0, 0.5]
+
+[optimizacion]
+muro_individual = "M05-A"
+numero_busquedas = 10
+numero_resultados = 25
+precio_concreto = 424.47
+precio_mov_tierras = 97.83
+factor_mov_tierras = 0.0
+pantalla_rectangular = true
+bf2_fijo = 0.30
+ratio_bf1 = 0.10
+dk_min = 0.30
+paso = 0.05
+
+[optimizacion.limites]
+bp = [0.30, 10.00]
+bh = [0.01, 10.00]
+bf1 = [0.30, 1.00]
+t = [0.40, 2.00]
+dk = [0.00, 0.75]
+bk = [0.30, 1.00]
+
+# Hp en m, phi en grados, qadm y Es en kgf/cm².
+[muros.M01]
+Hp = 2.2
+phi = 32
+qadm = 1.7
+Es = 192
+
+[muros.M02]
+Hp = 2.15
+phi = 32.6
+qadm = 1.9
+Es = 206
+
+[muros.M03]
+Hp = 2.3
+phi = 30.6
+qadm = 1.2
+Es = 180
+
+[muros.M04-A]
+Hp = 3.25
+phi = 32.9
+qadm = 2
+Es = 213
+
+[muros.M04-B]
+Hp = 3.85
+phi = 36.9
+qadm = 3.5
+Es = 340
+
+[muros.M05-A]
+Hp = 4.5
+phi = 40.3
+qadm = 4.8
+Es = 420
+
+[muros.M05-B]
+Hp = 3.95
+phi = 38.5
+qadm = 4.1
+Es = 376
+
+[muros.M06]
+Hp = 2.1
+phi = 35.1
+qadm = 2.8
+Es = 263
+
+[muros.M07]
+Hp = 2.15
+phi = 35.9
+qadm = 3.1
+Es = 315
+
